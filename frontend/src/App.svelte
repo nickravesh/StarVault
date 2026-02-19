@@ -22,6 +22,9 @@
   let isDark = $state(true);
   let currentView = $state("dashboard");
   let showWizard = $state(false); 
+  
+  // Fake storage calculation for visual (can be connected to backend later)
+  let storagePercent = $state(25);
 
   let filteredRepos = $derived($repos.filter(r => 
     r.name.toLowerCase().includes(searchTerm.toLowerCase())
@@ -135,10 +138,10 @@
       <div class="bg-muted/50 border rounded-lg p-4 space-y-3">
         <div class="flex justify-between items-center text-xs font-medium">
              <span class="text-muted-foreground">Storage</span>
-             <span class="bg-primary/20 text-primary px-1.5 py-0.5 rounded">25%</span>
+             <span class="bg-primary/20 text-primary px-1.5 py-0.5 rounded">{storagePercent}%</span>
         </div>
         <div class="h-1.5 w-full bg-secondary rounded-full overflow-hidden">
-          <div class="h-full bg-primary w-[25%] rounded-full"></div>
+          <div class="h-full bg-primary rounded-full transition-all duration-500" style="width: {storagePercent}%"></div>
         </div>
       </div>
     </div>

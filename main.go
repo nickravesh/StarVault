@@ -10,7 +10,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 
-	"starvault/internal/config" // NEW IMPORT
+	"starvault/internal/config"
 	"starvault/internal/database"
 	"starvault/internal/engine"
 )
@@ -35,7 +35,7 @@ func main() {
 	}
 	defer dbService.Close()
 
-	// 3. Initialize Config (JSON) - NEW
+	// 3. Initialize Config (JSON)
 	cfgManager, err := config.NewManager(appDataDir)
 	if err != nil {
 		log.Fatal("Could not load config:", err)
@@ -50,9 +50,11 @@ func main() {
 
 	// 6. Run Wails
 	err = wails.Run(&options.App{
-		Title:  "StarVault",
-		Width:  1200,
-		Height: 800,
+		Title:     "StarVault",
+		Width:     1200,
+		Height:    800,
+		MinWidth:  1024, // FIX: Enforce HD Ready width
+		MinHeight: 768,  // FIX: Enforce standard vertical height
 		AssetServer: &assetserver.Options{
 			Assets: assets,
 		},

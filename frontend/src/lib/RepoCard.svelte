@@ -8,12 +8,19 @@
   let { repo }: { repo: Repo } = $props();
   let copied = $state(false);
 
-  // Split Owner and Name
+  // Marquee Measurement State
+  let outerWidth = $state(0);
+  let innerWidth = $state(0);
+  let isHovered = $state(false);
+
+  // Calculate distance. We subtract 16px buffer to scroll a bit past the fade
+  let scrollDistance = $derived(Math.min(0, outerWidth - innerWidth - 16));
+  let shouldScroll = $derived(innerWidth > outerWidth);
+
   let repoParts = $derived(repo.name.split('/'));
   let owner = $derived(repoParts.length > 1 ? repoParts[0] : 'Unknown');
   let name = $derived(repoParts.length > 1 ? repoParts[1] : repo.name);
 
-  // Status Logic
   let statusVariant = $derived((() => {
     switch (repo.status) {
       case 'synced': return 'default';
@@ -33,71 +40,84 @@
   };
 </script>
 
-<Card.Root class="group flex flex-col justify-between transition-all duration-200 hover:shadow-lg hover:border-primary/50 bg-card/50 hover:bg-card h-full overflow-hidden">
+<Card.Root 
+  class="group flex flex-col justify-between transition-all duration-200 hover:shadow-lg hover:border-primary/50 bg-card/50 hover:bg-card h-full overflow-hidden"
+  role="group"
+  onmouseenter={() => isHovered = true}
+  onmouseleave={() => isHovered = false}
+>
   
-  <!-- HEADER: Title & Status -->
-  <Card.Header class="pb-2 space-y-0">
-    <div class="flex justify-between items-start gap-3">
-      
-      <!-- Title + Copy Button (Wrapped in min-w-0 to force truncation) -->
-      <div class="flex items-center gap-1 min-w-0 flex-1">
-        <Card.Title class="text-base font-bold tracking-tight truncate leading-tight" title={name}>
+  <!-- HEADER: Title Only (With Marquee Effect) -->
+  <Card.Header class="pb-2 space-y-0 relative">
+    <!-- Container: Limits width and applies Fade Mask -->
+    <div 
+        class="w-full overflow-hidden relative" 
+        bind:clientWidth={outerWidth}
+        style="mask-image: linear-gradient(to right, black 85%, transparent 100%); -webkit-mask-image: linear-gradient(to right, black 85%, transparent 100%);"
+    >
+      <!-- Inner Text: w-max ensures it takes up full width for measurement -->
+      <div 
+        class="whitespace-nowrap w-max transition-transform duration-[4000ms] ease-linear will-change-transform"
+        bind:clientWidth={innerWidth}
+        style:transform={isHovered && shouldScroll ? `translateX(${scrollDistance}px)` : 'translateX(0)'}
+      >
+        <Card.Title class="text-lg font-bold tracking-tight" title={name}>
           {name}
         </Card.Title>
-        
-        <Button 
-          variant="ghost" 
-          size="icon" 
-          class="h-5 w-5 text-muted-foreground hover:text-foreground opacity-0 group-hover:opacity-100 transition-opacity shrink-0"
-          onclick={copyUrl}
-          title="Copy Clone URL"
-        >
-          {#if copied}
-            <Check class="h-3 w-3 text-green-500" />
-          {:else}
-            <Copy class="h-3 w-3" />
-          {/if}
-        </Button>
       </div>
-
-      <!-- Status Badge (Fixed width, won't shrink) -->
-      <Badge variant={statusVariant as any} class="capitalize text-[10px] h-5 px-2 shadow-none shrink-0 cursor-default border">
-        {#if repo.status === 'syncing'}
-          <span class="animate-pulse mr-1.5 h-1.5 w-1.5 rounded-full bg-blue-500 block"></span>
-        {/if}
-        {statusText}
-      </Badge>
     </div>
   </Card.Header>
   
   <!-- CONTENT: Stats -->
   <Card.Content class="py-1">
     <div class="flex items-center gap-3 text-xs text-muted-foreground font-medium">
-      <div class="flex items-center gap-1.5 whitespace-nowrap" title="Disk Usage">
+      <div class="flex items-center gap-1.5 whitespace-nowrap">
         <HardDrive size={13} class="text-primary/70" />
         <span>{sizeDisplay}</span>
       </div>
-      <div class="flex items-center gap-1.5 whitespace-nowrap" title="Default Branch">
+      <div class="flex items-center gap-1.5 whitespace-nowrap">
         <GitBranch size={13} class="text-primary/70" />
         <span>master</span>
       </div>
     </div>
   </Card.Content>
 
-  <!-- FOOTER: Owner Chip & Sync Time -->
+  <!-- FOOTER: Owner | Status | Copy -->
   <Card.Footer class="pt-3 pb-3 border-t bg-muted/10 mt-auto flex justify-between items-center gap-2">
     
-    <!-- Owner Chip (Truncated if too long) -->
-    <div class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-background/50 border text-[10px] text-muted-foreground font-medium transition-colors hover:bg-background hover:text-foreground cursor-default max-w-[55%]" title={`Owner: ${owner}`}>
+    <!-- Left: Owner Chip -->
+    <div class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-background/50 border text-[10px] text-muted-foreground font-medium transition-colors hover:bg-background hover:text-foreground cursor-default max-w-[45%]" title={`Owner: ${owner}`}>
       <User size={11} class="shrink-0" />
       <span class="truncate">{owner}</span>
     </div>
 
-    <!-- Sync Info -->
-    <div class="flex items-center gap-1 text-[10px] text-muted-foreground cursor-default shrink-0">
-        <Clock size={11} />
-        <span>Synced: Today</span>
+    <!-- Right: Actions Group -->
+    <div class="flex items-center gap-2 shrink-0">
+        
+        <!-- Status Badge -->
+        <Badge variant={statusVariant as any} class="capitalize text-[10px] h-6 px-2 shadow-none cursor-default border whitespace-nowrap">
+            {#if repo.status === 'syncing'}
+              <span class="animate-pulse mr-1.5 h-1.5 w-1.5 rounded-full bg-blue-500 block"></span>
+            {/if}
+            {statusText}
+        </Badge>
+
+        <!-- Copy Button -->
+        <Button 
+            variant="ghost" 
+            size="icon" 
+            class="h-6 w-6 text-muted-foreground hover:text-foreground transition-colors"
+            onclick={copyUrl}
+            title="Copy Clone URL"
+        >
+            {#if copied}
+                <Check class="h-3.5 w-3.5 text-green-500" />
+            {:else}
+                <Copy class="h-3.5 w-3.5" />
+            {/if}
+        </Button>
     </div>
+
   </Card.Footer>
 
 </Card.Root>

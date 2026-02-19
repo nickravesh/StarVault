@@ -14,6 +14,10 @@ export function DB() {
   return window['go']['main']['App']['DB']();
 }
 
+export function DownloadRepositories(arg1) {
+  return window['go']['main']['App']['DownloadRepositories'](arg1);
+}
+
 export function GetRepos() {
   return window['go']['main']['App']['GetRepos']();
 }

@@ -10,7 +10,7 @@
   import { Switch } from "$lib/components/ui/switch";
   import { Separator } from "$lib/components/ui/separator";
   import * as Card from "$lib/components/ui/card";
-  import { Folder, Key, Cpu, Zap, Save } from "lucide-svelte";
+  import { Folder, Key, Cpu, Zap, Save, HardDrive } from "lucide-svelte";
 
   // Open Native Folder Picker
   const handleBrowse = async () => {
@@ -98,6 +98,22 @@
                 min="1" max="20" 
                 value={$settings.max_workers}
                 oninput={(e) => settings.setKey('max_workers', parseInt(e.currentTarget.value))}
+            />
+        </div>
+      </div>
+
+      <!-- Size Limit (NEW) -->
+      <div class="flex items-center justify-between">
+        <div class="space-y-0.5">
+            <Label class="text-base flex items-center gap-2">Large Repo Limit <HardDrive size={14} class="text-muted-foreground"/></Label>
+            <p class="text-sm text-muted-foreground">Auto-skip repos larger than (MB)</p>
+        </div>
+        <div class="w-[100px]">
+            <Input 
+                type="number" 
+                min="0" 
+                value={$settings.max_auto_download_size}
+                oninput={(e) => settings.setKey('max_auto_download_size', parseInt(e.currentTarget.value))}
             />
         </div>
       </div>

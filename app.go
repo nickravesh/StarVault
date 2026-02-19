@@ -90,7 +90,7 @@ type GithubRepo struct {
 	ID       int    `json:"id"`
 	FullName string `json:"full_name"` // e.g. "owner/repo"
 	CloneURL string `json:"clone_url"`
-	Size     int    `json:"size"`
+	Size     int    `json:"size"` // Size in KB
 }
 
 // SyncMetadata fetches the list of starred repos from GitHub and saves to DB
@@ -99,8 +99,9 @@ func (a *App) SyncMetadata() {
 
 	username := strings.TrimSpace(a.config.Settings.GithubUsername)
 	token := strings.TrimSpace(a.config.Settings.GithubToken)
+	sizeLimitKB := a.config.Settings.MaxAutoDownloadSize * 1024
 
-	fmt.Printf("🔥 SyncMetadata: Username='%s' (Token Length=%d)\n", username, len(token))
+	fmt.Printf("🔥 SyncMetadata: Username='%s' (Token Length=%d) Limit=%dKB\n", username, len(token), sizeLimitKB)
 
 	if username == "" {
 		fmt.Println("🔥 SyncMetadata: Error - No username")
@@ -113,6 +114,7 @@ func (a *App) SyncMetadata() {
 	page := 1
 	client := &http.Client{}
 	totalAdded := 0
+	skippedCount := 0
 
 	for {
 		// GitHub API: Get Starred Repos (100 per page)
@@ -163,12 +165,24 @@ func (a *App) SyncMetadata() {
 		for _, repo := range stars {
 			localPath := filepath.Join(basePath, repo.FullName)
 
+			// Determine Status based on Size
+			status := "pending"
+			// If limit > 0 and repo size exceeds it -> 'skipped'
+			if sizeLimitKB > 0 && repo.Size > sizeLimitKB {
+				status = "skipped"
+				skippedCount++
+			}
+
 			// The 'ON CONFLICT(name)' requires 'name' to be UNIQUE in SQLite schema
+			// Logic: If status was 'pending' (waiting for download), we allow updating it to 'skipped' or vice versa based on new size settings.
+			// But if status is already 'synced', we leave it alone.
 			_, err := a.db.Exec(`
-				INSERT INTO repositories (github_id, name, url, local_path, size_kb) 
-				VALUES (?, ?, ?, ?, ?)
-				ON CONFLICT(name) DO UPDATE SET size_kb = excluded.size_kb
-			`, repo.ID, repo.FullName, repo.CloneURL, localPath, repo.Size)
+				INSERT INTO repositories (github_id, name, url, local_path, size_kb, status) 
+				VALUES (?, ?, ?, ?, ?, ?)
+				ON CONFLICT(name) DO UPDATE SET 
+					size_kb = excluded.size_kb,
+					status = CASE WHEN status = 'pending' OR status = 'skipped' THEN excluded.status ELSE status END
+			`, repo.ID, repo.FullName, repo.CloneURL, localPath, repo.Size, status)
 
 			if err == nil {
 				totalAdded++
@@ -184,8 +198,23 @@ func (a *App) SyncMetadata() {
 		page++
 	}
 
-	fmt.Printf("🔥 SyncMetadata: Finished. Total Added: %d\n", totalAdded)
-	runtime.EventsEmit(a.ctx, "metadata:complete", map[string]string{"msg": fmt.Sprintf("Found %d repositories", totalAdded)})
+	fmt.Printf("🔥 SyncMetadata: Finished. Total Added: %d (Skipped: %d)\n", totalAdded, skippedCount)
+	runtime.EventsEmit(a.ctx, "metadata:complete", map[string]string{"msg": fmt.Sprintf("Found %d repositories (%d skipped)", totalAdded, skippedCount)})
+}
+
+// DownloadRepositories manually triggers download for a list of IDs (Used by Gatekeeper)
+func (a *App) DownloadRepositories(ids []int) string {
+	if len(ids) == 0 {
+		return "No repositories selected"
+	}
+
+	// 1. Update status to 'pending' in DB
+	for _, id := range ids {
+		a.db.Exec("UPDATE repositories SET status = 'pending' WHERE id = ?", id)
+	}
+
+	// 2. Trigger the Sync
+	return a.StartSync()
 }
 
 // --- REPOSITORY COMMANDS ---
@@ -240,7 +269,8 @@ func (a *App) StartSync() string {
 		return "Error: No storage directory selected in Settings."
 	}
 
-	rows, err := a.db.Query("SELECT id, name, url, local_path FROM repositories WHERE status != 'synced'")
+	// Only fetch 'pending' repos. Skipped/Synced/Error are ignored unless manually reset.
+	rows, err := a.db.Query("SELECT id, name, url, local_path FROM repositories WHERE status = 'pending'")
 	if err != nil {
 		return "Error fetching repos: " + err.Error()
 	}

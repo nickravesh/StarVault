@@ -21,15 +21,18 @@
   let owner = $derived(repoParts.length > 1 ? repoParts[0] : 'Unknown');
   let name = $derived(repoParts.length > 1 ? repoParts[1] : repo.name);
 
+  // Status Logic
   let statusVariant = $derived((() => {
     switch (repo.status) {
       case 'synced': return 'default';
       case 'error': return 'destructive';
       case 'syncing': return 'secondary';
+      case 'skipped': return 'secondary'; // Uses secondary but overridden by class below
       default: return 'outline';
     }
   })());
 
+  let isSkipped = $derived(repo.status === 'skipped');
   let statusText = $derived(repo.status ? repo.status : "pending");
   let sizeDisplay = $derived(repo.size_kb > 0 ? `${(repo.size_kb / 1024).toFixed(1)} MB` : "< 1 KB");
 
@@ -95,7 +98,10 @@
     <div class="flex items-center gap-2 shrink-0">
         
         <!-- Status Badge -->
-        <Badge variant={statusVariant as any} class="capitalize text-[10px] h-6 px-2 shadow-none cursor-default border whitespace-nowrap">
+        <Badge 
+            variant={statusVariant as any} 
+            class={`capitalize text-[10px] h-6 px-2 shadow-none cursor-default border whitespace-nowrap ${isSkipped ? 'bg-amber-500/15 text-amber-600 border-amber-500/20 hover:bg-amber-500/25' : ''}`}
+        >
             {#if repo.status === 'syncing'}
               <span class="animate-pulse mr-1.5 h-1.5 w-1.5 rounded-full bg-blue-500 block"></span>
             {/if}

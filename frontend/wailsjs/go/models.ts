@@ -6,6 +6,7 @@ export namespace config {
 	    github_username: string;
 	    max_workers: number;
 	    auto_sync: boolean;
+	    max_auto_download_size: number;
 	    theme: string;
 	    has_onboarded: boolean;
 	
@@ -20,6 +21,7 @@ export namespace config {
 	        this.github_username = source["github_username"];
 	        this.max_workers = source["max_workers"];
 	        this.auto_sync = source["auto_sync"];
+	        this.max_auto_download_size = source["max_auto_download_size"];
 	        this.theme = source["theme"];
 	        this.has_onboarded = source["has_onboarded"];
 	    }

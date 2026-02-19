@@ -10,6 +10,8 @@ export function CompleteOnboarding(arg1:config.Settings):Promise<string>;
 
 export function DB():Promise<database.Service>;
 
+export function DownloadRepositories(arg1:Array<number>):Promise<string>;
+
 export function GetRepos():Promise<Array<models.Repo>>;
 
 export function GetSettings():Promise<config.Settings>;

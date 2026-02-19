@@ -10,11 +10,12 @@
   import RepoTable from './lib/RepoTable.svelte';
   import SettingsView from './lib/SettingsView.svelte';
   import OnboardingWizard from './lib/OnboardingWizard.svelte';
+  import LargeRepoModal from './lib/LargeRepoModal.svelte'; // NEW IMPORT
 
   // UI Components
   import { Button } from "$lib/components/ui/button";
   import { Input } from "$lib/components/ui/input";
-  import { Search, RefreshCw, Database, LayoutGrid, Settings, FolderGit2, Moon, Sun, Trash2 } from "lucide-svelte";
+  import { Search, RefreshCw, Database, LayoutGrid, Settings, FolderGit2, Moon, Sun, Trash2, AlertTriangle } from "lucide-svelte";
 
   // --- STATE ---
   let isSyncing = $state(false);
@@ -22,6 +23,7 @@
   let isDark = $state(true);
   let currentView = $state("dashboard");
   let showWizard = $state(false); 
+  let showLargeRepoModal = $state(false); // Controls Gatekeeper Modal
   
   // Fake storage calculation for visual (can be connected to backend later)
   let storagePercent = $state(25);
@@ -29,6 +31,9 @@
   let filteredRepos = $derived($repos.filter(r => 
     r.name.toLowerCase().includes(searchTerm.toLowerCase())
   ));
+
+  // Count skipped repos
+  let skippedRepos = $derived($repos.filter(r => r.status === 'skipped'));
 
   const loadData = async () => {
     const data = await GetRepos();
@@ -110,6 +115,11 @@
     </div>
   {/if}
 
+  <!-- LARGE REPO GATEKEEPER MODAL -->
+  {#if showLargeRepoModal}
+    <LargeRepoModal skippedRepos={skippedRepos} onClose={() => showLargeRepoModal = false} />
+  {/if}
+
   <!-- SIDEBAR -->
   <aside class="w-64 border-r bg-card/30 flex flex-col hidden md:flex shrink-0">
     <div class="h-20 flex items-center px-6 gap-3">
@@ -158,6 +168,14 @@
         </div>
       </div>
       <div class="flex items-center gap-3">
+        
+        <!-- REVIEW BUTTON (NEW) -->
+        {#if skippedRepos.length > 0}
+            <Button variant="outline" class="border-amber-500/50 text-amber-600 hover:bg-amber-500/10 gap-2" onclick={() => showLargeRepoModal = true}>
+                <AlertTriangle class="h-4 w-4" /> Review ({skippedRepos.length})
+            </Button>
+        {/if}
+
         <Button variant="ghost" size="icon" onclick={handleClear} class="text-muted-foreground hover:text-red-400"><Trash2 class="h-4 w-4" /></Button>
         <div class="h-6 w-px bg-border mx-1"></div>
         <Button onclick={handleSync} disabled={isSyncing} class="h-9 rounded-lg bg-blue-600 hover:bg-blue-500 text-white shadow-lg shadow-blue-500/20">

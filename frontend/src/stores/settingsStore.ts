@@ -7,17 +7,20 @@ export interface Settings {
     github_username: string; // New
     max_workers: number;
     auto_sync: boolean;
+    max_auto_download_size: number; // New: Limit in MB
     theme: string;
     has_onboarded: boolean;  // New
 }
 
 function createSettingsStore() {
+    // Default state to prevent UI errors before loading
     const { subscribe, set, update } = writable<Settings>({
         root_path: "",
         github_token: "",
         github_username: "",
         max_workers: 5,
         auto_sync: false,
+        max_auto_download_size: 50,
         theme: "dark",
         has_onboarded: false
     });
@@ -25,6 +28,7 @@ function createSettingsStore() {
     return {
         subscribe,
         
+        // 1. Load from Backend (JSON)
         init: async () => {
             try {
                 const data = await GetSettings();
@@ -36,9 +40,11 @@ function createSettingsStore() {
             }
         },
 
+        // 2. Update specific key -> Save entire JSON
         setKey: async (key: keyof Settings, value: any) => {
             update(current => {
                 const newState = { ...current, [key]: value };
+                // Send the WHOLE object to Go to be saved
                 UpdateSettings(newState);
                 return newState;
             });

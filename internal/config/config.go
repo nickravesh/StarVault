@@ -9,13 +9,14 @@ import (
 
 // Settings represents the JSON structure
 type Settings struct {
-	RootPath       string `json:"root_path"`
-	GithubToken    string `json:"github_token"`
-	GithubUsername string `json:"github_username"` // New: Target user
-	MaxWorkers     int    `json:"max_workers"`
-	AutoSync       bool   `json:"auto_sync"`
-	Theme          string `json:"theme"`         // "light" or "dark"
-	HasOnboarded   bool   `json:"has_onboarded"` // New: Wizard state
+	RootPath            string `json:"root_path"`
+	GithubToken         string `json:"github_token"`
+	GithubUsername      string `json:"github_username"` // New: Target user
+	MaxWorkers          int    `json:"max_workers"`
+	AutoSync            bool   `json:"auto_sync"`
+	MaxAutoDownloadSize int    `json:"max_auto_download_size"` // New: MB Limit (0 = Unlimited)
+	Theme               string `json:"theme"`                  // "light" or "dark"
+	HasOnboarded        bool   `json:"has_onboarded"`          // New: Wizard state
 }
 
 // Manager handles file operations
@@ -33,10 +34,11 @@ func NewManager(appDataPath string) (*Manager, error) {
 		path: configPath,
 		Settings: Settings{
 			// Defaults
-			MaxWorkers:   5,
-			AutoSync:     false,
-			Theme:        "dark",
-			HasOnboarded: false,
+			MaxWorkers:          5,
+			AutoSync:            false,
+			MaxAutoDownloadSize: 1, // Default 50MB limit
+			Theme:               "dark",
+			HasOnboarded:        false,
 		},
 	}
 

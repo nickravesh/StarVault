@@ -2,50 +2,195 @@ package main
 
 import (
 	"context"
-	"database/sql" // Added for NullString handling
+	"database/sql"
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
+	"starvault/internal/config"
 	"starvault/internal/database"
 	"starvault/internal/engine"
-	"starvault/internal/models" // Added to use the Repo struct
+	"starvault/internal/models"
+	"strings"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 // App application struct
 type App struct {
-	ctx  context.Context
-	db   *database.Service
-	pool *engine.Pool
+	ctx    context.Context
+	db     *database.Service
+	pool   *engine.Pool
+	config *config.Manager
 }
 
 // NewApp creates a new App application struct
-func NewApp(db *database.Service, pool *engine.Pool) *App {
+func NewApp(db *database.Service, pool *engine.Pool, cfg *config.Manager) *App {
 	return &App{
-		db:   db,
-		pool: pool,
+		db:     db,
+		pool:   pool,
+		config: cfg,
 	}
 }
 
 // startup is called when the app starts.
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
-
-	// WIRE THE BRIDGE HERE:
-	// Tell the pool: "When you have an event, use Wails Runtime to emit it"
 	a.pool.EventEmitter = func(eventName string, data interface{}) {
 		runtime.EventsEmit(a.ctx, eventName, data)
 	}
-
 	fmt.Println("✅ App bridge connected!")
 }
 
-// --- COMMANDS CALLABLE FROM FRONTEND ---
+// --- CONFIGURATION METHODS ---
 
-// GetRepos returns all repositories from the database for the UI
+func (a *App) GetSettings() config.Settings {
+	return a.config.Settings
+}
+
+func (a *App) UpdateSettings(s config.Settings) string {
+	a.config.Settings = s
+	err := a.config.Save()
+	if err != nil {
+		return "Error saving settings: " + err.Error()
+	}
+	// Update pool size dynamically
+	a.pool.MaxWorkers = s.MaxWorkers
+	return "Settings Saved"
+}
+
+// CompleteOnboarding saves settings and triggers the first metadata fetch
+func (a *App) CompleteOnboarding(s config.Settings) string {
+	s.HasOnboarded = true
+	a.config.Settings = s
+	if err := a.config.Save(); err != nil {
+		return "Error saving config: " + err.Error()
+	}
+
+	// Trigger the first fetch of starred repos
+	go a.SyncMetadata()
+
+	return "Onboarding Complete"
+}
+
+func (a *App) SelectDirectory() string {
+	selection, err := runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{
+		Title: "Select Repository Storage Folder",
+	})
+	if err != nil || selection == "" {
+		return ""
+	}
+	return selection
+}
+
+// --- GITHUB API INTEGRATION ---
+
+type GithubRepo struct {
+	ID       int    `json:"id"`
+	FullName string `json:"full_name"` // e.g. "owner/repo"
+	CloneURL string `json:"clone_url"`
+	Size     int    `json:"size"`
+}
+
+// SyncMetadata fetches the list of starred repos from GitHub and saves to DB
+func (a *App) SyncMetadata() {
+	fmt.Println("🔥 SyncMetadata: Starting...")
+
+	username := strings.TrimSpace(a.config.Settings.GithubUsername)
+	token := strings.TrimSpace(a.config.Settings.GithubToken)
+
+	fmt.Printf("🔥 SyncMetadata: Username='%s' (Token Length=%d)\n", username, len(token))
+
+	if username == "" {
+		fmt.Println("🔥 SyncMetadata: Error - No username")
+		runtime.EventsEmit(a.ctx, "sync:error", map[string]string{"name": "System", "msg": "No username configured"})
+		return
+	}
+
+	runtime.EventsEmit(a.ctx, "sync:start", map[string]string{"name": "Fetching GitHub Stars..."})
+
+	page := 1
+	client := &http.Client{}
+	totalAdded := 0
+
+	for {
+		// GitHub API: Get Starred Repos (100 per page)
+		url := fmt.Sprintf("https://api.github.com/users/%s/starred?per_page=100&page=%d", username, page)
+		fmt.Printf("🔥 SyncMetadata: Requesting %s\n", url)
+
+		req, _ := http.NewRequest("GET", url, nil)
+
+		// CRITICAL: Mimic Browser
+		req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+		req.Header.Set("Accept", "application/vnd.github.v3+json")
+
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+
+		resp, err := client.Do(req)
+		if err != nil {
+			fmt.Printf("🔥 SyncMetadata: Network Error - %v\n", err)
+			runtime.EventsEmit(a.ctx, "sync:error", map[string]string{"name": "GitHub API", "msg": err.Error()})
+			return
+		}
+
+		fmt.Printf("🔥 SyncMetadata: Response Code %d\n", resp.StatusCode)
+
+		if resp.StatusCode != 200 {
+			resp.Body.Close()
+			runtime.EventsEmit(a.ctx, "sync:error", map[string]string{"name": "GitHub API", "msg": fmt.Sprintf("Status %d: Check username/token", resp.StatusCode)})
+			return
+		}
+
+		var stars []GithubRepo
+		if err := json.NewDecoder(resp.Body).Decode(&stars); err != nil {
+			fmt.Printf("🔥 SyncMetadata: JSON Decode Error - %v\n", err)
+			resp.Body.Close()
+			break
+		}
+		resp.Body.Close()
+
+		fmt.Printf("🔥 SyncMetadata: Page %d found %d stars\n", page, len(stars))
+
+		if len(stars) == 0 {
+			break // No more pages
+		}
+
+		// Insert into DB
+		basePath := a.config.Settings.RootPath
+		for _, repo := range stars {
+			localPath := filepath.Join(basePath, repo.FullName)
+
+			// The 'ON CONFLICT(name)' requires 'name' to be UNIQUE in SQLite schema
+			_, err := a.db.Exec(`
+				INSERT INTO repositories (github_id, name, url, local_path, size_kb) 
+				VALUES (?, ?, ?, ?, ?)
+				ON CONFLICT(name) DO UPDATE SET size_kb = excluded.size_kb
+			`, repo.ID, repo.FullName, repo.CloneURL, localPath, repo.Size)
+
+			if err == nil {
+				totalAdded++
+			} else {
+				// Log DB errors if they happen
+				fmt.Printf("🔥 DB Error inserting %s: %v\n", repo.FullName, err)
+			}
+		}
+
+		if page > 100 {
+			break
+		}
+		page++
+	}
+
+	fmt.Printf("🔥 SyncMetadata: Finished. Total Added: %d\n", totalAdded)
+	runtime.EventsEmit(a.ctx, "metadata:complete", map[string]string{"msg": fmt.Sprintf("Found %d repositories", totalAdded)})
+}
+
+// --- REPOSITORY COMMANDS ---
+
 func (a *App) GetRepos() []models.Repo {
-	// Query the database
 	rows, err := a.db.Query("SELECT id, name, url, status, size_kb, last_sync FROM repositories ORDER BY id DESC")
 	if err != nil {
 		fmt.Println("Error querying repos:", err)
@@ -56,23 +201,18 @@ func (a *App) GetRepos() []models.Repo {
 	var repos []models.Repo
 	for rows.Next() {
 		var r models.Repo
-		// SQLite stores dates as strings/bytes usually.
-		// We scan into a NullString to be safe and avoid crashing if it's NULL or invalid.
 		var lastSync sql.NullString
-
 		err := rows.Scan(&r.ID, &r.Name, &r.URL, &r.Status, &r.SizeKB, &lastSync)
 		if err != nil {
-			fmt.Println("Error scanning row:", err)
 			continue
 		}
-
 		repos = append(repos, r)
 	}
 	return repos
 }
 
-// AddTestRepos inserts dummy data into SQLite so we have something to sync
 func (a *App) AddTestRepos() string {
+	// Keep existing logic for testing
 	repos := []struct {
 		Name string
 		URL  string
@@ -82,65 +222,41 @@ func (a *App) AddTestRepos() string {
 		{"spf13/cobra", "https://github.com/spf13/cobra.git"},
 	}
 
-	// 1. Get User Home Directory correctly
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "Error finding home directory"
+	basePath := a.config.Settings.RootPath
+	if basePath == "" {
+		home, _ := os.UserHomeDir()
+		basePath = filepath.Join(home, ".starvault", "repos")
 	}
-
-	// 2. Construct the storage path
-	basePath := filepath.Join(home, ".starvault", "repos")
 
 	for _, r := range repos {
-		// 3. Insert into DB with the full calculated path
 		localPath := filepath.Join(basePath, r.Name)
-
-		_, err := a.db.Exec("INSERT INTO repositories (name, url, local_path) VALUES (?, ?, ?)",
-			r.Name, r.URL, localPath)
-
-		if err != nil {
-			fmt.Println("Skipping duplicate or error:", r.Name)
-		}
+		a.db.Exec("INSERT INTO repositories (name, url, local_path) VALUES (?, ?, ?)", r.Name, r.URL, localPath)
 	}
-	return "Test repos added to Database"
+	return "Test repos added"
 }
 
-// StartSync triggers the worker pool
 func (a *App) StartSync() string {
-	// 1. Fetch pending repos from DB
-	// We now fetch 'local_path' as well so the worker knows where to put it
-	rows, err := a.db.Query("SELECT id, name, url, local_path FROM repositories")
+	if a.config.Settings.RootPath == "" {
+		return "Error: No storage directory selected in Settings."
+	}
+
+	rows, err := a.db.Query("SELECT id, name, url, local_path FROM repositories WHERE status != 'synced'")
 	if err != nil {
 		return "Error fetching repos: " + err.Error()
 	}
 	defer rows.Close()
 
 	count := 0
-
 	for rows.Next() {
 		var id int
 		var name, url, localPath string
-
-		// Scan the path from the DB
-		err = rows.Scan(&id, &name, &url, &localPath)
-		if err != nil {
-			continue
-		}
-
-		// 3. Add to Pool
-		a.pool.AddJob(engine.Job{
-			RepoID:    id,
-			Name:      name,
-			Url:       url,
-			LocalPath: localPath,
-		})
+		rows.Scan(&id, &name, &url, &localPath)
+		a.pool.AddJob(engine.Job{RepoID: id, Name: name, Url: url, LocalPath: localPath})
 		count++
 	}
-
 	return fmt.Sprintf("Started syncing %d repositories...", count)
 }
 
-// Helper to access DB directly if needed
 func (a *App) DB() *database.Service {
 	return a.db
 }

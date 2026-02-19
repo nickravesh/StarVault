@@ -45,7 +45,7 @@ func (s *Service) migrate() error {
 	CREATE TABLE IF NOT EXISTS repositories (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		github_id INTEGER,
-		name TEXT,
+		name TEXT UNIQUE, -- <--- FIXED: Added UNIQUE so ON CONFLICT works
 		url TEXT,
 		local_path TEXT,
 		status TEXT DEFAULT 'pending',

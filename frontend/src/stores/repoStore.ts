@@ -4,6 +4,7 @@ export interface Repo {
     id: number;
     name: string;
     url: string;
+    local_path: string;
     status: string; // 'pending' | 'syncing' | 'synced' | 'error'
     size_kb: number;
 }

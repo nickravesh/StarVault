@@ -6,6 +6,10 @@ export function AddTestRepos() {
   return window['go']['main']['App']['AddTestRepos']();
 }
 
+export function CompleteOnboarding(arg1) {
+  return window['go']['main']['App']['CompleteOnboarding'](arg1);
+}
+
 export function DB() {
   return window['go']['main']['App']['DB']();
 }
@@ -14,6 +18,22 @@ export function GetRepos() {
   return window['go']['main']['App']['GetRepos']();
 }
 
+export function GetSettings() {
+  return window['go']['main']['App']['GetSettings']();
+}
+
+export function SelectDirectory() {
+  return window['go']['main']['App']['SelectDirectory']();
+}
+
 export function StartSync() {
   return window['go']['main']['App']['StartSync']();
+}
+
+export function SyncMetadata() {
+  return window['go']['main']['App']['SyncMetadata']();
+}
+
+export function UpdateSettings(arg1) {
+  return window['go']['main']['App']['UpdateSettings'](arg1);
 }

@@ -1,3 +1,32 @@
+export namespace config {
+	
+	export class Settings {
+	    root_path: string;
+	    github_token: string;
+	    github_username: string;
+	    max_workers: number;
+	    auto_sync: boolean;
+	    theme: string;
+	    has_onboarded: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new Settings(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.root_path = source["root_path"];
+	        this.github_token = source["github_token"];
+	        this.github_username = source["github_username"];
+	        this.max_workers = source["max_workers"];
+	        this.auto_sync = source["auto_sync"];
+	        this.theme = source["theme"];
+	        this.has_onboarded = source["has_onboarded"];
+	    }
+	}
+
+}
+
 export namespace database {
 	
 	export class Service {

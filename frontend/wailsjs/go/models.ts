@@ -46,6 +46,27 @@ export namespace database {
 
 }
 
+export namespace main {
+	
+	export class VaultStats {
+	    total_size_kb: number;
+	    synced_size_kb: number;
+	    percentage: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new VaultStats(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.total_size_kb = source["total_size_kb"];
+	        this.synced_size_kb = source["synced_size_kb"];
+	        this.percentage = source["percentage"];
+	    }
+	}
+
+}
+
 export namespace models {
 	
 	export class Repo {

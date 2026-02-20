@@ -3,6 +3,7 @@
 import {config} from '../models';
 import {database} from '../models';
 import {models} from '../models';
+import {main} from '../models';
 
 export function AddTestRepos():Promise<string>;
 
@@ -15,6 +16,8 @@ export function DownloadRepositories(arg1:Array<number>):Promise<string>;
 export function GetRepos():Promise<Array<models.Repo>>;
 
 export function GetSettings():Promise<config.Settings>;
+
+export function GetVaultStats():Promise<main.VaultStats>;
 
 export function SelectDirectory():Promise<string>;
 

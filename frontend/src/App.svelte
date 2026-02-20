@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { GetRepos, StartSync, AddTestRepos } from '../wailsjs/go/main/App';
+  import { GetRepos, StartSync, AddTestRepos, GetVaultStats } from '../wailsjs/go/main/App';
   import { EventsOn } from '../wailsjs/runtime/runtime';
   import { repos, updateRepoStatus } from './stores/repoStore';
   import { settings } from './stores/settingsStore'; 
@@ -25,8 +25,8 @@
   let showWizard = $state(false); 
   let showLargeRepoModal = $state(false); // Controls Gatekeeper Modal
   
-  // Fake storage calculation for visual (can be connected to backend later)
-  let storagePercent = $state(25);
+  // Vault Stats State
+  let vaultStats = $state({ total_size_kb: 0, synced_size_kb: 0, percentage: 0 });
 
   let filteredRepos = $derived($repos.filter(r => 
     r.name.toLowerCase().includes(searchTerm.toLowerCase())
@@ -35,9 +35,20 @@
   // Count skipped repos
   let skippedRepos = $derived($repos.filter(r => r.status === 'skipped'));
 
+  const formatSize = (kb: number) => {
+    if (kb === 0) return "0 B";
+    if (kb < 1024) return `${kb} KB`;
+    if (kb < 1024 * 1024) return `${(kb / 1024).toFixed(1)} MB`;
+    return `${(kb / (1024 * 1024)).toFixed(1)} GB`;
+  };
+
   const loadData = async () => {
     const data = await GetRepos();
     if (data) repos.set(data);
+    
+    // Fetch Vault Stats (async to not block)
+    const stats = await GetVaultStats();
+    if (stats) vaultStats = stats;
   };
 
   const toggleTheme = () => {
@@ -97,6 +108,8 @@
     isSyncing = true;
     await StartSync();
     setTimeout(() => isSyncing = false, 1000);
+    // Refresh stats after sync calls (timeout to let db update)
+    setTimeout(loadData, 2000); 
   };
   
   const handleWizardComplete = () => {
@@ -145,13 +158,19 @@
       <Button variant="ghost" size="sm" class="w-full justify-start mb-4" onclick={toggleTheme}>
         {#if isDark} <Sun class="mr-2 h-4 w-4" /> Light Mode {:else} <Moon class="mr-2 h-4 w-4" /> Dark Mode {/if}
       </Button>
+      
+      <!-- REAL VAULT STATS -->
       <div class="bg-muted/50 border rounded-lg p-4 space-y-3">
         <div class="flex justify-between items-center text-xs font-medium">
-             <span class="text-muted-foreground">Storage</span>
-             <span class="bg-primary/20 text-primary px-1.5 py-0.5 rounded">{storagePercent}%</span>
+             <span class="text-muted-foreground">Vault Size</span>
+             <span class="bg-primary/20 text-primary px-1.5 py-0.5 rounded">{vaultStats.percentage}%</span>
         </div>
         <div class="h-1.5 w-full bg-secondary rounded-full overflow-hidden">
-          <div class="h-full bg-primary rounded-full transition-all duration-500" style="width: {storagePercent}%"></div>
+          <div class="h-full bg-primary rounded-full transition-all duration-500" style="width: {vaultStats.percentage}%"></div>
+        </div>
+        <div class="flex justify-between text-[10px] text-muted-foreground">
+            <span>{formatSize(vaultStats.synced_size_kb)}</span>
+            <span>{formatSize(vaultStats.total_size_kb)} Total</span>
         </div>
       </div>
     </div>

@@ -25,6 +25,13 @@ type App struct {
 	config *config.Manager
 }
 
+// VaultStats represents the archive completeness
+type VaultStats struct {
+	TotalSizeKB  int64 `json:"total_size_kb"`
+	SyncedSizeKB int64 `json:"synced_size_kb"`
+	Percentage   int   `json:"percentage"`
+}
+
 // NewApp creates a new App application struct
 func NewApp(db *database.Service, pool *engine.Pool, cfg *config.Manager) *App {
 	return &App{
@@ -82,6 +89,36 @@ func (a *App) SelectDirectory() string {
 		return ""
 	}
 	return selection
+}
+
+// GetVaultStats calculates the total size of repos vs synced repos
+func (a *App) GetVaultStats() VaultStats {
+	var stats VaultStats
+
+	// 1. Get Total Size (Potential)
+	rows, err := a.db.Query("SELECT COALESCE(SUM(size_kb), 0) FROM repositories")
+	if err == nil {
+		defer rows.Close()
+		if rows.Next() {
+			rows.Scan(&stats.TotalSizeKB)
+		}
+	}
+
+	// 2. Get Synced Size (Actual on Disk)
+	rows2, err := a.db.Query("SELECT COALESCE(SUM(size_kb), 0) FROM repositories WHERE status = 'synced'")
+	if err == nil {
+		defer rows2.Close()
+		if rows2.Next() {
+			rows2.Scan(&stats.SyncedSizeKB)
+		}
+	}
+
+	// 3. Calculate Percentage
+	if stats.TotalSizeKB > 0 {
+		stats.Percentage = int((float64(stats.SyncedSizeKB) / float64(stats.TotalSizeKB)) * 100)
+	}
+
+	return stats
 }
 
 // --- GITHUB API INTEGRATION ---

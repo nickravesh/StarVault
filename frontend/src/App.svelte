@@ -10,12 +10,12 @@
   import RepoTable from './lib/RepoTable.svelte';
   import SettingsView from './lib/SettingsView.svelte';
   import OnboardingWizard from './lib/OnboardingWizard.svelte';
-  import LargeRepoModal from './lib/LargeRepoModal.svelte'; // NEW IMPORT
+  import LargeRepoModal from './lib/LargeRepoModal.svelte';
 
   // UI Components
   import { Button } from "$lib/components/ui/button";
   import { Input } from "$lib/components/ui/input";
-  import { Search, RefreshCw, Database, LayoutGrid, Settings, FolderGit2, Moon, Sun, Trash2, AlertTriangle } from "lucide-svelte";
+  import { Search, RefreshCw, Database, LayoutGrid, Settings, FolderGit2, Moon, Sun, AlertTriangle } from "lucide-svelte";
 
   // --- STATE ---
   let isSyncing = $state(false);
@@ -23,7 +23,7 @@
   let isDark = $state(true);
   let currentView = $state("dashboard");
   let showWizard = $state(false); 
-  let showLargeRepoModal = $state(false); // Controls Gatekeeper Modal
+  let showLargeRepoModal = $state(false); 
   
   // Vault Stats State
   let vaultStats = $state({ total_size_kb: 0, synced_size_kb: 0, percentage: 0 });
@@ -56,8 +56,6 @@
     isDark ? document.documentElement.classList.add("dark") : document.documentElement.classList.remove("dark");
   };
 
-  const handleClear = () => repos.set([]);
-
   onMount(async () => {
     document.documentElement.classList.add("dark");
     
@@ -79,7 +77,7 @@
         }
     });
 
-    // 2. Sync Error (FIXED: Now alerts user on system errors)
+    // 2. Sync Error
     EventsOn("sync:error", (data: any) => {
         console.error("🔥 Sync Error:", data);
         
@@ -188,15 +186,13 @@
       </div>
       <div class="flex items-center gap-3">
         
-        <!-- REVIEW BUTTON (NEW) -->
+        <!-- REVIEW BUTTON -->
         {#if skippedRepos.length > 0}
             <Button variant="outline" class="border-amber-500/50 text-amber-600 hover:bg-amber-500/10 gap-2" onclick={() => showLargeRepoModal = true}>
                 <AlertTriangle class="h-4 w-4" /> Review ({skippedRepos.length})
             </Button>
         {/if}
 
-        <Button variant="ghost" size="icon" onclick={handleClear} class="text-muted-foreground hover:text-red-400"><Trash2 class="h-4 w-4" /></Button>
-        <div class="h-6 w-px bg-border mx-1"></div>
         <Button onclick={handleSync} disabled={isSyncing} class="h-9 rounded-lg bg-blue-600 hover:bg-blue-500 text-white shadow-lg shadow-blue-500/20">
           <RefreshCw class={`mr-2 h-3.5 w-3.5 ${isSyncing ? 'animate-spin' : ''}`} /> {isSyncing ? 'Syncing...' : 'Sync All'}
         </Button>

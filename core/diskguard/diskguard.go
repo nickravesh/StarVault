@@ -34,6 +34,7 @@ type Guard struct {
 	stat     func(string) (Space, error)
 	mu       sync.Mutex
 	reserved int64
+	margin   int64 // fixed margin; 0 means Margin(total)
 }
 
 // New returns a guard for the volume holding path.
@@ -42,6 +43,20 @@ func New(path string) *Guard { return &Guard{path: path, stat: Stat} }
 // NewWithStat is New with a custom space reader, for tests.
 func NewWithStat(path string, stat func(string) (Space, error)) *Guard {
 	return &Guard{path: path, stat: stat}
+}
+
+// WithMargin fixes the margin instead of deriving it from the disk size.
+// Development builds use it to run on nearly full disks.
+func (g *Guard) WithMargin(bytes int64) *Guard {
+	g.margin = bytes
+	return g
+}
+
+func (g *Guard) marginFor(total int64) int64 {
+	if g.margin > 0 {
+		return g.margin
+	}
+	return Margin(total)
 }
 
 // ErrNoRoom means an operation would cut into the margin.
@@ -78,7 +93,7 @@ func (g *Guard) Reserve(bytes int64) (*Reservation, error) {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	m := Margin(sp.Total)
+	m := g.marginFor(sp.Total)
 	if sp.Free-g.reserved-bytes < m {
 		return nil, &ErrNoRoom{Need: bytes, Free: sp.Free - g.reserved, Margin: m}
 	}
@@ -100,7 +115,7 @@ func (g *Guard) Fits(extra int64, own *Reservation) error {
 		others -= own.bytes
 	}
 	g.mu.Unlock()
-	m := Margin(sp.Total)
+	m := g.marginFor(sp.Total)
 	if sp.Free-others-extra < m {
 		return &ErrNoRoom{Need: extra, Free: sp.Free - others, Margin: m}
 	}
@@ -115,5 +130,5 @@ func (g *Guard) Status() (Space, int64, int64, error) {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return sp, Margin(sp.Total), g.reserved, nil
+	return sp, g.marginFor(sp.Total), g.reserved, nil
 }

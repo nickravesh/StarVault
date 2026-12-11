@@ -7,7 +7,6 @@ import (
 	"strings"
 	"sync"
 
-	"starvault/core/diskguard"
 	"starvault/core/domain"
 	"starvault/core/github"
 )
@@ -160,8 +159,8 @@ func (s *Service) CheckFolder(path string) FolderSpace {
 		}
 		probe = parent
 	}
-	if sp, err := diskguard.Stat(probe); err == nil {
-		fs.Free, fs.Total, fs.Margin = sp.Free, sp.Total, diskguard.Margin(sp.Total)
+	if sp, margin, _, err := s.cfg.NewDisk(probe).Status(); err == nil {
+		fs.Free, fs.Total, fs.Margin = sp.Free, sp.Total, margin
 	}
 	return fs
 }

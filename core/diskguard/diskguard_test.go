@@ -51,3 +51,19 @@ func TestStatReal(t *testing.T) {
 		t.Fatalf("Stat = %+v, %v", sp, err)
 	}
 }
+
+func TestFixedMargin(t *testing.T) {
+	g := NewWithStat("/", func(string) (Space, error) { return Space{Free: 8 << 30, Total: 500 << 30}, nil })
+	if _, err := g.Reserve(1 << 20); err == nil {
+		t.Fatal("8 GB free on a 500 GB disk is under the 25 GB margin")
+	}
+	g.WithMargin(1 << 30)
+	r, err := g.Reserve(1 << 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Release()
+	if _, m, _, _ := g.Status(); m != 1<<30 {
+		t.Errorf("status margin %d", m)
+	}
+}

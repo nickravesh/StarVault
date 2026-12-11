@@ -3,6 +3,7 @@
 package main
 
 import (
+	"starvault/core/diskguard"
 	"starvault/core/gitengine"
 	"starvault/core/vault"
 )
@@ -13,6 +14,8 @@ type devOverrides struct {
 }
 
 func overrides() devOverrides { return devOverrides{} }
+
+func newDisk(vaultPath string, _ devOverrides) vault.Disk { return diskguard.New(vaultPath) }
 
 func newGit(dataDir, vaultPath string, _ devOverrides) (vault.Git, error) {
 	return gitengine.New(gitengine.Options{AppDir: dataDir, SafeDirs: []string{vaultPath}})

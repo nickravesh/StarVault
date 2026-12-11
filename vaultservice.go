@@ -53,6 +53,7 @@ func (s *VaultService) ServiceStartup(ctx context.Context, _ application.Service
 		DataDir: dataDir,
 		GitHub:  gh,
 		NewGit:  func(vaultPath string) (vault.Git, error) { return newGit(dataDir, vaultPath, ov) },
+		NewDisk: func(vaultPath string) vault.Disk { return newDisk(vaultPath, ov) },
 		Opener:  systemOpener{},
 	})
 	s.svc.Subscribe(func(e vault.Event) {
@@ -202,6 +203,12 @@ func (s *VaultService) OpenOnGitHub(ctx context.Context, id int64) error {
 		return fail(domain.NewProblem(domain.CodeOpenFailed, domain.ScopeRepo, "That repo's name looks wrong.", r.FullName))
 	}
 	return s.app.Browser.OpenURL("https://github.com/" + r.FullName)
+}
+
+// ReportError writes an error from the window to StarVault's log, so a
+// problem in the interface can be diagnosed like one in the core.
+func (s *VaultService) ReportError(message string) {
+	log.Printf("window error: %s", domain.CleanDetail(message))
 }
 
 // systemOpener adapts core/platform to the vault's Opener interface.

@@ -1,214 +1,192 @@
 # Key flows
 
-> Last verified against commit `68c7150` plus the uncommitted working tree on 2026-12-10. "Probe" and "Live" evidence are described in [`_onboarding/ledger.md`](_onboarding/ledger.md).
+> Verified against commit `d915266` (branch `phase-1-first-minute`) on 2026-12-11. Each flow names the test that exercises it; those tests passed when I ran them (**Ran**). The product intent behind these flows is [spec §3.1](redesign/02-product-spec.md#31-first-run) and [system design §3.2](redesign/03-system-design.md#32-data-and-control-flow).
 
-Five flows cover everything the app does:
-
-1. [First-run onboarding](#1-first-run-onboarding)
-2. [Metadata sync (fetch stars)](#2-metadata-sync-fetch-stars)
-3. [Download (Sync All)](#3-download-sync-all)
-4. [Large-repo review](#4-large-repo-review-gatekeeper)
-5. [Settings change](#5-settings-change)
-
-There's also app startup (see [architecture.md](architecture.md#startup-sequence)) and AutoSync, which is flow 3 triggered from `App.startup` (working tree only).
-
-## Event contract (backend → UI)
-
-All UI updates driven by background work arrive through these events. Handlers live in `App.svelte → onMount`.
-
-| Event | Emitted by | Payload | UI handler |
-|---|---|---|---|
-| `sync:start` | `SyncMetadata` (once) | `{name: "Fetching GitHub Stars..."}` | Ignored. The handler filters this exact name. |
-| `sync:start` | Pool worker | `{name: "<owner/repo>"}` | `updateRepoStatus(name, 'syncing')` |
-| `sync:success` | Pool worker | `{name}` | `updateRepoStatus(name, 'synced')`, then refresh `GetVaultStats` (working tree) |
-| `sync:error` | `SyncMetadata` | `{name: "System" \| "GitHub API", msg}` | `alert("Error: " + msg)`. The handler branches on `data.name === "System" \|\| data.name === "GitHub API"`, and every other name is treated as a repo. |
-| `sync:error` | Pool worker | `{name: "<owner/repo>", msg}` | `updateRepoStatus(name, 'error')`. `msg` is only `console.error`ged. |
-| `metadata:complete` | `SyncMetadata` (end) | `{msg: "Found N repositories (M skipped)"}` | `loadData()`. `msg` is only logged. |
-
-Events identify repos by **name**, not id. The meaning of `sync:start` and `sync:error` depends on magic `name` values.
-
----
-
-## 1. First-run onboarding
-
-**Trigger:** the app starts with `has_onboarded: false` (a fresh `config.json`).
+## 1. First run (onboarding)
 
 ```mermaid
 sequenceDiagram
-  participant U as User
-  participant A as App.svelte
-  participant W as OnboardingWizard
-  participant G as Go App
-  participant C as config.json
-  A->>G: GetSettings()
-  G-->>A: Settings (has_onboarded=false, max_auto_download_size=1)
-  A->>W: show wizard (localSettings = copy of store)
-  U->>W: step 2 Browse
-  W->>G: SelectDirectory()
-  G-->>W: path or ""
-  U->>W: step 3 username + token, step 4 workers 1-20
-  U->>W: step 5 Launch
-  W->>G: CompleteOnboarding(localSettings)
-  G->>C: Save (has_onboarded=true)
-  G-)G: go SyncMetadata()  (flow 2)
-  G-->>W: "Onboarding Complete"
-  W->>A: onComplete() → hide wizard, setTimeout(loadData, 500)
+  actor U as User
+  participant W as Welcome.svelte
+  participant S as vault.Service
+  participant G as github.Client
+  participant E as estimate goroutine
+  U->>W: types "@maya-dev"
+  W->>W: normalizeLogin, wait 600 ms
+  W->>S: LookupProfile("maya-dev")
+  S->>G: GET /users/maya-dev, then /users/maya-dev/starred?per_page=1
+  G-->>S: Profile (star count from the Link header)
+  S->>E: start estimate
+  S-->>W: Profile
+  loop each star page (100 per page)
+    E->>G: GET /users/maya-dev/starred?page=n (star+json)
+    E->>E: add each repo to the space breakdown
+    E-->>W: vault:change {estimate: "maya-dev"}
+    W->>S: Estimate("maya-dev")
+  end
+  U->>W: Start keeping my stars
+  W->>S: CreateVault(folder, "maya-dev")
+  S->>E: take the pages read so far, stop
+  S-->>W: VaultInfo
+  W->>W: show the library
 ```
 
-Hops:
-1. `App.svelte → onMount` awaits `settings.init()`. If `has_onboarded` is false, it sets `showWizard = true` and doesn't call `loadData`.
-2. `OnboardingWizard.svelte` copies `$settings` into `localSettings`. Step 2 requires a non-empty `root_path`. Step 3 requires a non-empty `github_username`, and the token is optional.
-3. `finishSetup → CompleteOnboarding(localSettings)`, in `app.go`. It forces `HasOnboarded = true`, replaces `a.config.Settings`, saves, and starts `go a.SyncMetadata()`.
-4. `settings.updateLocal(localSettings)`. Note that this local copy still has `has_onboarded: false`, because the Go side set it, not the JS side.
-5. The wizard closes. Repos appear when `metadata:complete` triggers `loadData()`, or at the 500 ms fallback, whichever finds data.
+**Typing a username** (`frontend/src/lib/Welcome.svelte:45`). The window accepts `maya-dev`, `@maya-dev` and profile URLs, and only looks up text that can be a login (`frontend/src/lib/login.ts:5`, mirroring `core/github/login.go:19`). It waits for typing to pause for 600 ms, and ignores answers to older lookups. `github.LookupProfile` reads `/users/<login>`, then counts stars by asking for one per page and reading the last page number from the `Link` header. Profiles are cached for 10 minutes, so retyping a name costs nothing (`core/github/client.go:90`).
 
-What's **not** in the wizard: the size limit. The user inherits the Go default of **1 MB**, so most repos become `skipped` (see [gotchas](gotchas.md#known-bugs)). Onboarding doesn't start any downloads either. The user has to click "Sync All".
+**The estimate** (`core/vault/estimate.go:47`). Each successful lookup starts, or reuses, one background estimate per login. It reads star pages until a page has fewer than 100 repos or reaches the last page, adding each repo to a `SpaceBreakdown`: how many get full history, how many current version only, how many wait for an OK, and the bytes each would take (`core/domain/history.go:51`). Each page emits a change event naming the login, and the window fetches `Estimate(login)` (`frontend/src/lib/Welcome.svelte:38`). An estimate that fails is restarted by the next lookup of the same login (`core/vault/estimate.go:51`).
 
-**Failure paths**
+**The folder** (`frontend/src/lib/Welcome.svelte:33`). The window asks for `DefaultFolder()` (`~/StarVault`) and `CheckFolder(path)`. `CheckFolder` validates the path and reads the free space and margin of the volume, walking up to the nearest folder that exists (`core/vault/estimate.go:143`). **Change…** opens the native folder dialog (`vaultservice.go:118`). If the estimate is bigger than the free space minus the margin, the window says so but still lets the user start; repos that don't fit wait (`frontend/src/lib/Welcome.svelte:124`, `:211`).
 
-| Failure | What happens |
-|---|---|
-| The user cancels the folder dialog | `SelectDirectory` returns `""`, and "Next" stays disabled. |
-| `config.Save` fails (disk or permissions) | The method returns `"Error saving config: …"`. The wizard **ignores the return value** and closes anyway, and `SyncMetadata` isn't started. On the next launch, `has_onboarded` is still false on disk, so the wizard shows again. (Inferred from code.) |
-| Bad username, or GitHub unreachable | Handled in flow 2: an alert, and the list stays empty. `has_onboarded` is already true, and **no UI re-runs the fetch** (no username field in Settings, no "refresh stars" button). The only recovery is to edit `config.json` by hand (set `has_onboarded: false`) and restart. |
+**Start keeping my stars** calls `CreateVault(path, login)` (`core/vault/create.go:175`):
 
----
+1. Refuse if a vault is already open (`vault.exists`).
+2. Validate the folder (`core/vault/create.go:103`): not empty, `~` expanded, absolute, not the disk root or the home folder, not StarVault's data folder, not a system folder, and either missing, empty (ignoring `.DS_Store`, `Thumbs.db`, `desktop.ini`, `.localized`) or already a vault. Failures are `input.path` with a sentence. `TestCreateVaultValidation` checks that a refused folder is left untouched (`core/vault/vault_test.go:336`).
+3. Look the user up again (from the cache).
+4. If the folder already holds `.starvault/vault.json`, open that vault instead ([§ 4](#4-adopting-existing-copies)).
+5. Create the folder and `.starvault/staging`, write `vault.json` with a new id, the source and the thresholds, and `README.txt` (`core/vault/create.go:191`).
+6. Open the new index in the data folder, record the source and a `vaultCreated` activity (`core/vault/create.go:205`).
+7. Take the pages the estimate already fetched, upsert them and store their ETags, so the library is full at once and nothing is fetched twice. If those pages include the last one, mark the listing complete (`core/vault/create.go:217`).
+8. Write `settings.json` with `lastVault` (`core/vault/create.go:232`).
+9. `start` (`core/vault/create.go:345`): create the git engine for this vault (find git, write its config with this vault as a safe directory, require git ≥ 2.40), the disk guard, a listing goroutine that continues from the page after the estimate's last, and the scheduler. Then emit a change.
 
-## 2. Metadata sync (fetch stars)
+The window switches to the library with `firstRun` set (`frontend/src/lib/Welcome.svelte:116`). While a listing runs, the summary line says *Finding your stars… N so far* (`frontend/src/lib/summary.ts:22`). When the first repo turns Safe, the library selects it and the detail pane says *Try it: press Return to open …* (`frontend/src/lib/Library.svelte:73`, `:80`; `frontend/src/lib/RepoDetail.svelte:49`).
 
-**Trigger:** only `CompleteOnboarding`, through `go a.SyncMetadata()`. `SyncMetadata` is also bound to JS, but no frontend code calls it.
+The listing goroutine reads the rest of the star list newest star first, one page at a time. It upserts each page and, when a page changed anything, emits a change and wakes the scheduler, so downloads start while later pages still load (`core/vault/listing.go:22`, `core/vault/listing.go:66`).
 
-Hops, in `app.go → SyncMetadata`:
+**Tests:** `TestFirstMinute` (`core/vault/vault_test.go:123`): a 30-star user with one 2 GB repo (current version only) and one 20 GB repo (held). It checks the estimate's breakdown, that creating the vault makes at most one more API request, that 29 repos turn Safe and the held one isn't downloaded, that every kept repo has a sidecar and its files checked out, that the 2 GB repo is shallow, that staging ends up empty, that change events arrive, and that Open and Reveal work while opening a held repo is refused.
 
-1. Read `GithubUsername` and `GithubToken` (both trimmed), and `sizeLimitKB = MaxAutoDownloadSize*1024`, from in-memory settings.
-2. If the username is empty, emit `sync:error {name:"System"}` and return.
-3. Emit `sync:start {name:"Fetching GitHub Stars..."}`.
-4. Loop `page = 1…`: `GET https://api.github.com/users/{username}/starred?per_page=100&page={page}`. The request sends a spoofed Chrome `User-Agent`, `Accept: application/vnd.github.v3+json`, and `Authorization: Bearer <token>` when a token is set. The HTTP client has **no timeout** (`&http.Client{}`).
-5. Decode into `[]GithubRepo{id, full_name, clone_url, size}`. Stop on an empty page.
-6. For each repo:
-   - `local_path = filepath.Join(RootPath, full_name)`
-   - status is `skipped` if `sizeLimitKB > 0 && size > sizeLimitKB`, otherwise `pending`
-   - upsert with `ON CONFLICT(name)`. The conflict rules are in [data-model.md](data-model.md#repository-status-lifecycle).
-7. Stop after page 101 (`if page > 100 { break }`), i.e. at most 10,100 stars.
-8. Emit `metadata:complete {msg}`. The UI calls `loadData()`.
+## 2. Smallest-first downloads
 
-Data transformation: GitHub `full_name` becomes `name`, `clone_url` becomes `url`, and `size` (KB) becomes `size_kb`. `local_path` is derived from the **current** `RootPath`.
+```mermaid
+flowchart TD
+  T["scheduler wakes<br/>kick, or every 30 s"] --> F{"free worker,<br/>not paused offline?"}
+  F -- no --> T
+  F -- yes --> N["NextDownloads(free)<br/>no copy, not held, retry time passed,<br/>not in flight; smallest first"]
+  N --> R{"Reserve 1.5 × estimate"}
+  R -- "no room" --> P["vault problem disk.margin<br/>stop filling"]
+  R -- ok --> O["StartOperation → Updating"]
+  O --> A{"adopt: sidecar with<br/>this github id?"}
+  A -- yes --> DONE["FinishDownload → Safe"]
+  A -- no --> C["git clone --no-checkout<br/>into staging/GITHUB_ID"]
+  C --> B["record refs/starvault/*"]
+  B --> S{"working files fit?"}
+  S -- no --> H["hold = disk → Needs your OK"]
+  S -- yes --> K["reset --hard: check out"]
+  K --> M["write sidecar, measure,<br/>rename into owner/repo"]
+  M --> DONE
+```
 
-**Failure paths**
+**The scheduler** (`core/vault/scheduler.go:34`) runs `fill` when the vault starts, whenever it's kicked (a listing page changed something, or a download ended), and every `Recheck` (30 s), which also tries to release disk holds.
 
-| Failure | Behaviour | Evidence |
+**`fill`** (`core/vault/scheduler.go:51`) asks for as many repos as there are free workers (4 by default, `core/domain/tuning.go:39`). `NextDownloads` returns repos with no copy, not removed, upstream `present`, not held, past their `next_attempt_at`, and with no operation in flight, **ordered by GitHub's size, smallest first** (`core/index/write.go:168`). For each one, `fill` reserves 1.5 × the estimated disk use ([§ 5](#5-disk-margin-pause)), records an `operations` row (the repo shows Updating and downloading), and starts a download goroutine. Smallest first is over the repos known so far: a small repo on a later star page can start after a bigger one from an earlier page.
+
+**One download** (`core/vault/scheduler.go:134`):
+1. **Adopt** if a sidecar for this exact repo is already in the vault ([§ 4](#4-adopting-existing-copies)).
+2. Clear any stale staging folder, `<vault>/.starvault/staging/<github id>`.
+3. `Clone` (`core/gitengine/clone.go:53`): `git clone --no-checkout --progress --no-recurse-submodules`, plus `--depth 1 --single-branch` for current version only, from `https://github.com/<full_name>.git`. git's `--progress` lines become `vault:progress` events, throttled to one per 100 ms per download, plus each phase reaching 100% (`core/gitengine/clone.go:202`).
+4. Record the baseline refs (`refs/starvault/heads/*`, `refs/starvault/tags/*`). An empty repo stops here and is kept as it is.
+5. Sum the size of the files `HEAD` would check out (`git ls-tree -r -l`), and ask the disk guard whether they fit. If not, stop before checkout.
+6. `git reset --hard HEAD` checks the files out.
+7. **Place** (`core/vault/scheduler.go:217`): choose the folder ([data-model.md](data-model.md#the-vault-folder)), write the sidecar into the staging folder, measure it, and `os.Rename` it to `<vault>/<owner>/<repo>`. From this moment the copy exists, so `FinishDownload` is recorded even if StarVault is quitting: folder, measured size, history, `last_updated_at`, and cleared problems (`core/index/write.go:228`). The repo is Safe.
+
+Whatever happens, the reservation is released and the scheduler is kicked when the goroutine ends.
+
+**When a download fails** (`core/vault/scheduler.go:171`), the staging folder is removed and:
+
+| Cause | What happens | Status afterwards |
 |---|---|---|
-| Network error | `sync:error {name:"GitHub API", msg}` (UI alert), then return. Rows from earlier pages stay. No `metadata:complete`, so the UI doesn't reload until the next `loadData`. | code |
-| HTTP status ≠ 200 (404 unknown user, 403 rate limit, 401 bad token) | Same as a network error, with the message "Status N: Check username/token". | code |
-| Body isn't a JSON array | Logged, then `break`. **`metadata:complete` is still emitted**, as if the fetch had succeeded. | code |
-| A row's upsert fails (e.g. the pre-UNIQUE schema) | Printed to stdout and not counted. Processing continues. | probe F2 |
-| Hang (no timeout) | The goroutine blocks indefinitely. No UI indicator either way. | inferred from code |
-| Private stars | **Inferred:** `/users/{u}/starred` lists public stars only, even with a token, and clones carry no credentials anyway. The wizard's "Required for private repos" doesn't hold. | L31 |
+| Cancelled (quit) | `CancelOperation`; nothing is recorded | Updating |
+| The working files don't fit | `hold = disk`, and the size needed is remembered in memory | Needs your OK |
+| Offline (`net.offline`), or git hit a full disk (`disk.margin`) | The whole queue pauses for `Recheck` and the vault problem is set. The repo isn't charged an attempt. | Updating |
+| Anything else (`git.failed`, `internal`) | `FailOperation`: the problem is stored and the next attempt waits 1 min, then 5 min, 30 min, 2 h, 6 h, and 24 h from the sixth failure on (`core/vault/scheduler.go:21`). `problem_since` keeps the start of the run. | Updating, then Can't update once the run lasts more than 24 h |
 
-Concurrency: `SyncMetadata` reads `a.config.Settings` without a lock while the UI may be calling `UpdateSettings`. This is a data race in Go terms; I haven't seen it cause a problem.
+`classify` turns git's stderr into a code and a sentence: unreachable host means offline; "repository not found" or a 401, 403 or 404 means GitHub won't let StarVault download it (deleted or private); a dropped connection is retried; an fsck error or invalid path means the repo contains something unsafe (`core/gitengine/clone.go:266`). The attempt counter lives in memory, so after a relaunch the backoff starts from 1 minute again, though the stored `next_attempt_at` still applies (**Inferred**).
 
----
+**Tests:** `TestSmallestFirst` runs one worker over 12 repos and checks the completion order (`core/vault/vault_test.go:221`). `TestDownloadLifecycle` checks the order, holds, in-flight exclusion and finishing at the index level (`core/index/index_test.go:266`). The engine tests cover full and shallow clones, empty repos, the tree-size stop, fsck rejecting a `.git` entry, missing repos and cancellation (`core/gitengine/engine_test.go:40`–`:249`).
 
-## 3. Download (Sync All)
+## 3. Quit and resume
 
-**Triggers:** the header "Sync All" button. `DownloadRepositories` (flow 4). `App.startup` when `AutoSync && RootPath != ""` (working tree only).
+**Quitting.** Closing the window quits the app (`main.go:25`; the macOS option is set explicitly, and on Windows and Linux this relies on Wails' default: **Not verified**). `ServiceShutdown` → `Service.Close` cancels the vault's context and waits for its goroutines (`core/vault/service.go:204`). Cancelling kills git's whole process group, the download records `CancelOperation`, and its staging folder is removed (`core/vault/scheduler.go:171`). A download that had already been renamed into place is recorded with a background context, so it isn't lost (`core/vault/scheduler.go:238`). **A half-copied repo never appears in the vault**: it's either in staging or complete.
+
+**Crashing or being killed** skips all that. `operations` rows and staging folders are left behind, and the next open cleans both.
+
+**Resuming** (`core/vault/create.go:241`, `core/vault/create.go:278`):
 
 ```mermaid
 sequenceDiagram
   participant A as App.svelte
-  participant G as App.StartSync
-  participant D as SQLite
-  participant Q as JobQueue (cap 1000)
-  participant W as worker ×MaxWorkers
-  participant R as Remote / disk
-  A->>G: StartSync()
-  G->>D: SELECT … WHERE status='pending'
-  loop each row
-    G->>Q: AddJob (blocks if full)
-  end
-  G-->>A: "Started syncing N repositories..."
-  Note over A: isSyncing=false after 1s, loadData() after 2s
-  W->>Q: receive job
-  W-)A: sync:start {name}
-  W->>D: status=syncing, last_sync=now
-  W->>R: SyncRepo: clone depth 1, or pull depth 1
-  alt ok
-    W->>D: status=synced, last_sync=now
-    W-)A: sync:success {name}
-  else error
-    W->>D: status=error, last_sync=now
-    W-)A: sync:error {name, msg}
-  end
+  participant S as vault.Service
+  participant I as index
+  A->>S: OpenLastVault()
+  S->>S: read settings.json → lastVault
+  S->>S: read .starvault/vault.json in the vault (missing → vault.missing)
+  S->>I: open vaults/ID/index.db in the data folder, migrate (newer → vault.newerFormat)
+  S->>I: EnsureStarSource for each source in vault.json
+  S->>I: ClearOperations (forget in-flight work)
+  S->>I: ReleaseHolds(disk) (disk holds get one retry per launch)
+  S->>S: empty .starvault/staging
+  S->>S: resume each incomplete star listing from page 1
+  S->>S: start git engine and scheduler
+  S-->>A: VaultInfo → library
 ```
 
-Hops:
-1. `App.svelte → handleSync` sets `isSyncing = true`, which disables the button (`disabled={isSyncing}`). It then `await`s `StartSync()`, and only **after the await resolves** schedules `isSyncing = false` (1 s later) and `loadData()` (2 s later). So a double click is blocked only for about 1 s after `StartSync` returns. Normally that's quick. If `StartSync` blocks (queue full, 0 workers), the button stays disabled and the spinner never stops.
-2. `app.go → StartSync`: if `RootPath` is empty it returns an error string, which the UI **ignores**. Otherwise it iterates `pending` rows and calls `pool.AddJob(Job{id, name, url, local_path})` for each.
-3. `engine/pool.go → worker` (a `for range JobQueue` loop): emit, update status, `SyncRepo`, update status, emit.
-4. `engine/git.go → SyncRepo(url, destination)`:
-   - If `destination` doesn't exist: `git.PlainClone(dest, {URL, Depth: 1, Progress: os.Stdout})`. Intermediate `owner/` dirs are created by go-git.
-   - Otherwise: `PlainOpen(dest)`, `Worktree()`, `Pull({RemoteName: "origin", Depth: 1})`. `NoErrAlreadyUpToDate` counts as success.
-5. UI: events patch the store. The 2 s `loadData()` then replaces the store from the DB.
+Repos that were downloading have no copy and no operation, so they're simply next in line again. A listing that never finished is read again from page 1, in full: the stored ETags aren't used until phase 2 (`core/vault/listing.go:29`). If the vault can't be opened, the window shows the problem's sentence with **Try again** and **Choose another vault…** (`frontend/src/lib/VaultProblem.svelte:9`). A vault on a disconnected drive gives `vault.missing`: *StarVault can't find your vault at … If it's on a drive, connect it.* (`core/vault/create.go:281`).
 
-Persisted: the `status` and `last_sync` columns, and the working tree on disk.
+**Tests:** `TestQuitMidDownloadAndResume` quits while a 48 MB fixture is downloading, checks that every git folder in the vault has a sidecar (no half copies), then reopens the vault in a new service and waits for the repo to turn Safe (`core/vault/vault_test.go:245`).
 
-**Already-synced repos are never refreshed.** `StartSync` selects only `pending`, and nothing in the UI moves a `synced` row back to `pending`: the Review modal lists only `skipped`, and a metadata re-run leaves `synced` alone. So the `Pull` branch of `SyncRepo` runs only when a job's directory already exists, for example a duplicate job (B3), or a `pending` row whose folder was cloned earlier by some other route. Once a repo is archived, its copy stays at that snapshot. (Verified from code: the `StartSync` query, the `skippedRepos` filter and the upsert `CASE`.)
+## 4. Adopting existing copies
 
-If the app quits, jobs still in the in-memory queue are lost, but their rows are still `pending` (a row becomes `syncing` only when a worker takes it), so the next Sync All or AutoSync picks them up again. Rows already taken by a worker stay `syncing`.
+A vault folder carries what's needed to rebuild its index: `vault.json` names its sources, and each repo's sidecar names its GitHub id. Adoption is how a vault opened on a new computer, or after its index was lost, avoids downloading everything again.
 
-**Failure paths**
+**Ways in:**
+- **I already have a vault…** on the welcome screen opens the folder dialog, then `OpenVault(path)` (`frontend/src/lib/Welcome.svelte:97`, `core/vault/create.go:254`). The folder must contain `.starvault/vault.json`, otherwise: *That folder isn't a StarVault vault.* No login is needed, because the sources come from `vault.json`.
+- **Start keeping my stars** on a folder that already holds a vault opens it, and adds the looked-up user to `vault.json` as a new source if they aren't one (`core/vault/create.go:187`, `core/vault/create.go:304`).
 
-| Failure | Behaviour | Evidence |
-|---|---|---|
-| Clone fails (bad URL, network, auth) | Status `error`, event with the go-git message (e.g. "repository not found"). go-git removes the partly created dir. | probe E2/E3, live |
-| Pull fails (local changes, non-fast-forward, corrupted repo, a non-git dir already at the path) | Status `error`. The repo stays in `error` until `DownloadRepositories` includes it, which no UI does for `error` rows. | code. Non-fast-forward **not tested**. |
-| `UpdateRepoStatus` fails (DB locked beyond the 5 s busy timeout) | The error is ignored. The DB status may lag what the events say. | code |
-| App quits mid-clone | Row stays `syncing` forever (`StartSync` only reads `pending`). **Inferred:** the partial clone dir remains, and a later sync that reaches it would try `Pull` on a broken repo. | code |
-| `StartSync` called again before workers drain | **Duplicate jobs:** every still-`pending` row is enqueued again (3 calls × 3 rows = 9 jobs). **Inferred:** two workers can run `SyncRepo` on the same dir concurrently. | probe C4 |
-| More than 1000 pending | `AddJob` blocks inside `StartSync` while it holds an open `SELECT` cursor. It unblocks as workers drain, and the UI's `await` waits that long. | probe D1 (0-worker variant) |
-| `MaxWorkers == 0` at launch | No workers. Nothing ever downloads, and once 1000 jobs are queued `StartSync` blocks forever, so the "Sync All" spinner never resets. | probe D1, L42 |
-| `local_path` is stale after `RootPath` changed | Clones go to the **old** root. | probe B2 |
+With a fresh data folder there's no index for that vault id, so `index.Open` creates an empty one. `openAt` records the sources from `vault.json`, and since none has a complete listing, each lists again from page 1. As repos appear with no copy, the scheduler picks them up, and each download first calls **`adopt`** (`core/vault/scheduler.go:254`):
 
----
+1. Try `owner/repo`, then `owner/repo (2)` and so on up to `(9)`, with the same character rules as new folders. Stop at the first missing candidate after the first.
+2. Read the sidecar. It counts only if the folder and its `.git` are plain directories and the sidecar names a GitHub id and a history.
+3. Skip it if its `githubId` isn't this repo's, or if the index already records that folder for another repo.
+4. Measure the folder, record `FinishDownload` with the sidecar's history, and add an `adopted` activity. The repo is Safe without any network traffic.
 
-## 4. Large-repo review (gatekeeper)
+Because adoption runs inside a download slot, it happens after the disk reservation for that repo has succeeded. On a nearly full disk, adoption pauses with everything else (**Inferred** from `core/vault/scheduler.go:72` running before `core/vault/scheduler.go:146`). It also quietly records a copy that was renamed into place just before a crash, before `FinishDownload` could run (**Inferred**: such a folder has a sidecar and isn't in the index).
 
-**Trigger:** the "Review (N)" header button, shown when any row in the store is `skipped`.
+A folder without a sidecar, such as a clone made by the prototype or by hand, isn't adopted. A new download then goes to `owner/repo (2)` next to it, because `chooseFolder` skips folders that exist on disk (`core/vault/folders.go:54`). And a non-empty folder without `vault.json` can't be chosen as a vault at all (`core/vault/create.go:150`). Importing prototype vaults is planned for phase 3 ([roadmap](redesign/04-roadmap.md#moving-existing-users-and-data)).
 
-1. `App.svelte`: `skippedRepos = $repos.filter(status === 'skipped')` is passed to `LargeRepoModal`.
-2. The user ticks checkboxes. "Download Selected" calls `DownloadRepositories(selectedIds)`, then `onClose()`.
-3. `app.go → DownloadRepositories`: `UPDATE … SET status='pending' WHERE id=?` for each id (errors ignored), then `return a.StartSync()`. That runs flow 3 for **all** pending rows, not just the selected ones.
-4. UI: worker events update the cards. **Inferred:** the modal doesn't call `loadData`, so the selected rows still show `skipped` in the store until the first `sync:start` for them arrives. Live: after a few seconds `huge-repo` showed `synced`, and the Review button disappeared.
+**Tests:** `TestReopenExistingVaultFolder` (`core/vault/vault_test.go:354`) builds a 3-repo vault, then points a fresh data folder at it twice, once through `CreateVault` and once through `OpenVault` with no login. Both times it checks that the vault id is kept, all 3 repos turn Safe, and no `(2)` folder appears.
 
-"Ignore All" just closes the modal. Nothing is persisted, so the button stays until the rows change.
+## 5. Disk margin pause
 
-**Failure paths:** the same as flow 3. Also, if `RootPath` is empty, the rows become `pending` but nothing is queued, and the error string is ignored by the modal.
+StarVault keeps **max(10 GB, 5% of the volume), capped at 50 GB** free (`core/diskguard/diskguard.go:20`, constants at `core/domain/tuning.go:29`). Development builds can fix the margin with `STARVAULT_DISK_MARGIN` ([configuration.md](configuration.md#development-only-overrides)). There are three checks:
 
----
+1. **Before each download**, `fill` reserves 1.5 × the repo's estimated disk use, counting what other running downloads have reserved (`core/diskguard/diskguard.go:89`). If that would cut into the margin, the vault problem becomes `disk.margin`, *Paused: ‹free› free. StarVault keeps ‹margin› free for your computer.* (`core/vault/scheduler.go:100`), and filling stops: the queue is smallest first, so nothing after this repo fits either (`core/vault/scheduler.go:73`). The repo isn't held. Every kick and every 30 s recheck tries again, and the first reservation that succeeds clears the problem (`core/vault/scheduler.go:83`).
+2. **Before checkout**, the clone measures the real size of the working files and asks `Fits`, excluding its own reservation (`core/diskguard/diskguard.go:107`). This catches repos bigger than GitHub said. If they don't fit, the repo gets `hold = disk` and shows **Needs your OK** with *There isn't room for it yet…* (`frontend/src/lib/status.ts:35`). The size it needs is kept in memory, and the 30 s recheck releases the hold once it fits (`core/vault/scheduler.go:110`). Every launch releases all disk holds, since the remembered sizes are gone (`core/vault/create.go:326`).
+3. **If git itself reports** "no space left" or "disk quota", the problem is `disk.margin` and the queue pauses for 30 s, like being offline (`core/gitengine/clone.go:290`, `core/vault/scheduler.go:191`).
 
-## 5. Settings change
+While the vault problem is set, the summary line shows its sentence instead of the counts (`frontend/src/lib/summary.ts:19`). Nothing already kept is touched.
 
-**Trigger:** any input in `SettingsView.svelte`.
+**Tests:** `TestDiskMarginPausesAndResumes` (`core/vault/vault_test.go:294`) starts with 10 GB free on a 1,000 GB disk (margin 50 GB), checks the pause and that nothing turns Safe, then frees 400 GB and checks that all 5 repos turn Safe and the problem clears. `TestNoRoomStopsBeforeCheckout` covers check 2 in the engine (`core/gitengine/engine_test.go:114`). `TestReserve` and `TestFixedMargin` cover the guard (`core/diskguard/diskguard_test.go:24`, `:55`).
 
-1. Each `oninput` / `onCheckedChange` calls `settings.setKey(key, value)`.
-2. `settingsStore.setKey` builds `{...current, [key]: value}`, then calls `UpdateSettings(newState)` **fire-and-forget**, without awaiting or checking the result. It runs on every keystroke.
-3. `app.go → UpdateSettings` replaces `a.config.Settings` wholesale, calls `Save()` (rewriting `config.json`), and sets `a.pool.MaxWorkers`.
+## 6. Offline and rate limits
 
-Effect timing per setting:
+**GitHub API.** The client records `X-RateLimit-*` from every reply, and its governor refuses to send a request it knows GitHub would refuse, returning `github.rateLimited` with the reset time instead (`core/github/client.go:277`). A 403 or 429 with `Retry-After` or `X-RateLimit-Remaining: 0` is recognised as a rate limit too (`core/github/client.go:299`). Anonymous use allows 60 requests an hour (GitHub's documented limit, not something the code sets), so a list of more than about 6,000 stars can't be read in one go without a token, and phase 1 has no token.
 
-| Setting | Takes effect |
-|---|---|
-| `root_path` | For **newly inserted** rows only (at the next metadata sync, which has no UI trigger). Existing rows keep their `local_path`. |
-| `github_token` | At the next `SyncMetadata`. Never used for git. |
-| `max_workers` | **Next launch only.** Workers are started once. |
-| `max_auto_download_size` | At the next `SyncMetadata`, which has no UI trigger. |
-| `auto_sync` | Next launch (working tree). |
+**Listing** (`core/vault/listing.go:31`):
+- `github.userNotFound`: a source problem, and the listing ends.
+- `github.rateLimited`: the vault problem is set, and the listing sleeps until the reset time plus a second, then retries the same page.
+- Anything else (offline, `github.failed`): the vault problem is set, and it retries after 30 s.
+- A page that succeeds clears those problems.
 
-**Failure paths**
+Downloads carry on meanwhile, because git doesn't use the API budget. For rate limits the summary line keeps its counts and appends the sentence; other problems replace the line (`frontend/src/lib/summary.ts:19`, `:42`).
 
-| Failure | Behaviour | Evidence |
-|---|---|---|
-| A number field is cleared or invalid | `parseInt` gives `NaN`, which becomes JSON `null`, which Go decodes as **`0`**, and that's persisted. `max_workers: 0` disables downloads after a restart. `max_auto_download_size: 0` means unlimited. | live, probe A2 |
-| A value is out of range (e.g. workers 500) | No validation on either side. The HTML `min`/`max` attributes aren't enforced on typed input. | code |
-| Save fails | Returns an error string that nobody reads. The in-memory settings are already replaced. | code |
-| Fast typing | Several concurrent `UpdateSettings` calls. `Save` is mutex-guarded, so each write is whole. **Inferred:** last write wins, and the calls are ordered by IPC arrival. | code |
+**Downloads.** A clone that can't reach GitHub is `net.offline`. The queue pauses for 30 s and the repo isn't charged an attempt. The vault problem stays until a download succeeds (`core/vault/scheduler.go:191`, `core/vault/scheduler.go:246`).
+
+**Tests:** `TestRateLimitedListingKeepsDownloading` lists 250 stars with the fake GitHub's limit spent, and checks for the rate-limit problem and that repos still turn Safe (`core/vault/vault_test.go:318`). `TestRateLimit` checks that the governor stops before sending (`core/github/github_test.go:125`). `TestOffline` covers an unreachable API (`core/github/github_test.go:165`).
+
+## 7. Browsing and opening
+
+**The library** (`frontend/src/lib/Library.svelte`). The query sent to `ListRepos` is the sidebar filter plus the Find text. The sidebar shows **All repos**, a filter for each attention status that has repos (Gone from GitHub, Needs your OK, Can't update), and **Stars from @login** (`frontend/src/lib/Library.svelte:272`). Column headers sort by name, status, updated or size, and clicking the active one returns to newest stars first (`frontend/src/lib/RepoList.svelte:171`). A banner explains current version only when there are more such repos than the user last acknowledged; the count is remembered per vault in `localStorage` (`frontend/src/lib/Library.svelte:215`). The summary line is one sentence built from `Summary()` (`frontend/src/lib/summary.ts:11`).
+
+**Keyboard** (`frontend/src/lib/Library.svelte:155`): ⌘F / Ctrl+F focuses Find; the arrow keys, Page Up and Page Down, Home and End move the selection; **Return opens**; ⌥⌘R / Ctrl+Alt+R reveals; Escape clears Find; and typing a printable key while the list has focus starts a Find. Double-clicking a row opens it too (`frontend/src/lib/RepoList.svelte:207`).
+
+**Opening** (`core/vault/queries.go:141`). The window opens with the first entry of `Openers()`: the first installed editor among VS Code, Cursor, Zed and Sublime Text, otherwise the file manager (`core/platform/openers.go:25`, `:47`). `Open` and `Reveal` refuse a repo that has no folder or copy yet (`open.failed`, *This repo isn't downloaded yet.*). The folder is resolved inside the vault and must not escape it (`core/vault/queries.go:114`). `platform.Open` accepts only an id from the closed list: on macOS it runs `open -a <App>.app <dir>`, elsewhere the editor's command found on `PATH` (`code`, `cursor`, `zed`, `subl`), and `system` uses `open`, `explorer.exe` or `xdg-open` (`core/platform/openers.go:86`). Reveal selects the folder in Finder or Explorer, and opens its parent folder on Linux (`core/platform/openers.go:121`). **View on GitHub** validates the name and opens `https://github.com/<full_name>` in the browser (`vaultservice.go:197`).

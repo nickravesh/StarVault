@@ -1,81 +1,66 @@
 # Principles and conventions
 
-> Last verified against commit `68c7150` plus the uncommitted working tree on 2026-12-10.
+> Verified against commit `d915266` (branch `phase-1-first-minute`) on 2026-12-11.
 
-Each rule below is written as a falsifiable claim, followed by how I checked it and the exceptions I found. Where a rule has many exceptions, it describes **what the code does today**. That isn't necessarily what you want it to do.
+Each rule is a claim you can check, followed by how I checked it and the exceptions I found. They describe what the code does today. The reasons behind them are in the [redesign](redesign/03-system-design.md) and its [decision records](redesign/decisions/).
 
 ## Architecture
 
-**P1. Only `internal/database` opens or holds a `*sql.DB`.**
-Checked with grep for `sql.Open` and `*sql.DB`: both appear only in `internal/database/sqlite.go`. **0 exceptions.**
-However, the "layer" is a passthrough. `Service.Exec` and `Service.Query` accept arbitrary SQL, and **7 of the 8 SQL statements live in `app.go`** (`GetVaultStats` ×2, `SyncMetadata`, `DownloadRepositories`, `GetRepos`, `AddTestRepos`, `StartSync`). Only `UpdateRepoStatus` lives in `sqlite.go`. Treat `app.go` as the data-access layer.
+**1. The core doesn't know about Wails.** Nothing under `core/` imports Wails, so all of it can be tested with `go test` alone.
+*Checked:* `go list -deps ./core/... | grep -c wailsapp` prints `0` (**Ran**).
 
-**P2. The UI talks to Go only through the generated Wails bindings, and Go talks to the UI only through events.**
-Checked with grep in `frontend/src`: the only Go-facing imports are `wailsjs/go/main/App` (5 files) and `wailsjs/runtime/runtime` (`App.svelte`, for `EventsOn`). In Go, `runtime.EventsEmit` appears only in `app.go`, and the pool reaches the UI only through its injected `EventEmitter` callback. **0 exceptions.**
+**2. The shell holds no logic.** Every method of `VaultService` passes its arguments to `vault.Service` and turns a `*domain.Problem` into the error Wails sends (`fail`, `vaultservice.go:80`).
+*Exceptions:* the parts that need Wails or are too small to move: `ChooseFolder` opens the native dialog and starts it at the nearest folder that exists (`vaultservice.go:118`); `OpenOnGitHub` checks the name and opens the browser (`vaultservice.go:197`); `DefaultFolder` calls `platform` directly (`vaultservice.go:103`); `ReportError` logs (`vaultservice.go:210`).
 
-**P3. `internal/engine` doesn't import Wails.** UI notification is injected (`Pool.EventEmitter`, wired in `App.startup`).
-Checked with `go list -f '{{.Imports}}' ./internal/engine`: `database`, `go-git` and stdlib only. **0 exceptions.** Keep it this way: the pool and `SyncRepo` can be tested without Wails, as the onboarding probe does.
+**3. Side effects go through interfaces.** `vault.Service` reaches GitHub, git, the disk and other apps only through the `GitHub`, `Git`, `Disk` and `Opener` interfaces and a `Now` function (`core/vault/service.go:23`). The tests swap in the fake GitHub, fixture repos and a fake disk.
+*Exception:* plain file operations in the vault folder (`vault.json`, renames out of staging, reading sidecars) use `os` directly; the tests run them against temp folders.
 
-**P4. Long-running work happens off the IPC call: in a goroutine or in the worker pool.**
-Exceptions:
-- `StartSync` can block on `AddJob` when more than 1000 jobs are queued (probe D1).
-- `SyncMetadata` is synchronous if JS calls it directly, but no JS does.
-- `SelectDirectory` blocks on the native dialog, which is intended.
+**4. `domain` and `query` do no I/O.** They're pure functions over values.
+*Checked:* `core/domain` imports only `fmt strings time unicode`, and `core/query` only `fmt strconv strings time unicode` (**Ran**: `go list -f '{{.Imports}}'`).
 
-**P5. Background code never calls `runtime.EventsEmit` with a nil or non-Wails context.**
-Wails `log.Fatal`s otherwise (`wails/v2 pkg/runtime/runtime.go → getEvents`). `SyncMetadata` uses `a.ctx`, so calling it before `startup` would kill the process. Today it's only reachable after startup. **0 violations**, but this is why `SyncMetadata` can't be unit-tested as written.
+**5. Only `index` talks to SQL.**
+*Checked:* `sql.Open` appears only in `core/index/db.go:41` and `:50` (**Ran**).
+
+**6. The window talks to Go only through `api.ts`.** Every call goes through the `VS` re-export, and problems are read with `asProblem` (`frontend/src/lib/api.ts:1`).
+*Exceptions:* other files import the generated *types and enums* directly, which makes no call. `frontend/src/lib/platform.ts:3` uses the Wails runtime's `System` to tell macOS from the rest.
 
 ## Data
 
-**P6. The DB is the source of truth for repo status. The UI store is a cache that's patched optimistically and periodically replaced through `GetRepos()`.**
-Checked: every `repos.set` call is in `loadData()`. `updateRepoStatus` only patches. Exception: the store's local `last_sync` timestamp (working tree) has no backing value from `GetRepos` and is overwritten on the next reload.
+**7. Status is never stored.** It's derived from facts every time, in Go by `DeriveStatus` (`core/domain/status.go:54`) and in SQL by `statusSQL` (`core/index/status.go:13`).
+*Checked:* the schema has no status column (**Ran**: `grep -i status core/index/migrations/*.sql` finds nothing). `TestStatusSQLMatchesDerive` keeps the two versions equal (`core/index/index_test.go:104`).
 
-**P7. A repo is identified by `name` (`owner/repo`) across the DB upsert, events and UI patches. `id` is used only for list keys and `DownloadRepositories`.**
-Checked: `ON CONFLICT(name)`, every `EventEmitter` and `EventsEmit` payload, and `updateRepoStatus(name, …)` all use `name`. **0 exceptions.**
+**8. A repo is identified by its GitHub id.** `repos.github_id` is unique (`core/index/migrations/0001_init.sql:24`), upserts match on it (`core/index/write.go:114`), and adoption matches a folder's sidecar on it (`core/vault/scheduler.go:254`). Names are only for display and folders, so a rename doesn't create a second repo.
 
-**P8. Every status write after insert goes through `Service.UpdateRepoStatus`.**
-**False. 3 exceptions:** `SyncMetadata`'s upsert `CASE`, `DownloadRepositories` (`UPDATE … 'pending'`), and `AddTestRepos` (schema default). Only worker transitions use `UpdateRepoStatus`, which is also the only writer of `last_sync`.
+**9. One writer, and the revision moves with every visible change.** The index has one write connection and up to four read-only ones (`core/index/db.go:36`). Every write goes through `db.write`, which bumps the revision in the same transaction when something changed (`core/index/db.go:148`). The window refetches when the revision moves, and keeps no copy of its own.
 
-**P9. Rows are append-or-update only. Nothing deletes repos from the DB or disk.**
-Checked with grep for `DELETE`, `os.Remove` and `RemoveAll` in the Go code: none. **0 exceptions.**
+**10. The window gets lists as `[]`, never null.** See [gotchas.md](gotchas.md#lists-must-reach-the-window-as--never-null).
+*Exception:* problems built as literals in `core/gitengine/engine.go:88` and `:258` have a nil `Actions`.
 
-## Error handling
+**11. Thresholds and tuning live in one file.** Every number that rests on an untested assumption is in `core/domain/tuning.go` ([configuration.md](configuration.md#constants)).
+*Exceptions:* timings and limits that rest on no assumption sit next to their code ([configuration.md § Other fixed values](configuration.md#other-fixed-values)).
 
-**P10. Bound methods never return a Go `error`.** They return a human-readable status string (prefixed `"Error"` on failure) or a zero value, and they log to stdout.
-Checked every exported `*App` method signature: none returns `error`. Consequences:
-- JS promises never reject because of backend failures.
-- The frontend **ignores every returned status string** (`StartSync`, `UpdateSettings`, `CompleteOnboarding`, `DownloadRepositories`). The user sees backend failures only through `sync:error` events.
+## Safety
 
-**P11. Errors from DB writes, scans and filesystem setup are commonly ignored.**
-I count **14 sites** where an error return is discarded:
-- `main.go` (MkdirAll)
-- `sqlite.go` (MkdirAll)
-- `config.go` (Unmarshal, Save)
-- `pool.go` (3× UpdateRepoStatus)
-- `app.go`: 2× Scan in `GetVaultStats`, `DownloadRepositories` Exec, `AddTestRepos` Exec and `UserHomeDir`, `StartSync` Scan, `http.NewRequest`
+**12. Nothing outside staging is deleted.** A download happens in `.starvault/staging/<github id>` and is renamed into place only when complete.
+*Checked:* outside tests, `os.RemoveAll` is called only on staging: `core/vault/create.go:414` (the sweep at open) and `core/vault/scheduler.go:149`, `:171` (one download's staging folder) (**Ran**). `core/testsupport` removes its own temp folders.
 
-Errors are handled (logged or propagated) only in `NewService`/`migrate`, `SyncMetadata` (HTTP and upsert), `GetRepos` (query), and `SyncRepo`.
+**13. git runs hardened.** Every git command is built by `Engine.command` (`core/gitengine/engine.go:224`), with StarVault's own global config, no system config, no terminal prompts, no hooks, an allowlisted environment and `-c` overrides that disable risky features (`core/gitengine/engine.go:110`, `:173`, `:177`). `TestHardeningOverridesRepoConfig` and `TestEnvironmentIsAllowlisted` check it (`core/gitengine/engine_test.go:198`, `:224`).
+*Exception:* `userTransportSettings` runs `git config --global --get` with your full environment, once per key, to read your proxy and certificate settings (`core/gitengine/engine.go:198`). That's the one place your git config is read.
 
-## Validation
+**14. Release builds can't be redirected.** The GitHub and git overrides and the system-git fallback exist only in `!production` files ([gotchas.md](gotchas.md#the-production-build-tag)).
 
-**P12. Input validation happens only in the UI, and only in the wizard.**
-The wizard disables "Next" without `root_path` (step 2) and without `github_username` (step 3). The backend checks only `RootPath != ""` (`StartSync`) and a non-empty username (`SyncMetadata`). Nothing validates `max_workers` or `max_auto_download_size` (clearing a field persists `0`, L41). Settings doesn't validate anything.
+**15. Other apps come from a closed list.** `platform.Open` only runs an editor from its fixed table (VS Code, Cursor, Zed, Sublime Text) or the system opener, only on an absolute path, and without a shell (`core/platform/openers.go:25`, `:86`, `:165`). The window sends an id, never a command.
 
-## Concurrency
+## Errors
 
-**P13. Shared mutable state isn't synchronised, apart from `config.Manager.Save`.**
-`App.config.Settings`, `Pool.MaxWorkers` and `Pool.EventEmitter` are read and written from multiple goroutines without locks. SQLite serialises writes itself (busy timeout 5 s by default in go-sqlite3). **Inferred:** `go test -race` would flag `UpdateSettings` against `SyncMetadata`. Not run.
+**16. Failures are Problems, not strings.** Anything the user may see is a `*domain.Problem` with a code, a scope, one plain sentence, a cleaned technical detail and a retry hint (`core/domain/problem.go:50`). The window shows `sentence`, and `detail` only inside a collapsed details element (`frontend/src/lib/VaultProblem.svelte:18`).
+*Exceptions:* `gitengine` returns Go errors, which `classify` turns into problems (`core/gitengine/clone.go:266`). Internal errors become `domain.Internal`, and the shell logs them (`vaultservice.go:84`).
+
+**17. Return problems through `fail`.** A nil `*domain.Problem` stored in an `error` isn't nil, so the shell converts with `fail` and never returns a typed nil (`vaultservice.go:80`).
 
 ## Conventions
 
-**P14. JSON is snake_case through Go struct tags, and the TypeScript interfaces mirror it by hand.** `config.Settings`, `models.Repo` and `VaultStats` all have tags. `frontend/src/stores/*.ts` re-declares the shapes instead of importing `wailsjs/go/models.ts`. **Drift exists:** `repoStore.Repo` lacks `github_id`, and types `last_sync` as `string`, where the generated type is `any` (Go `time.Time`).
-
-**P15. Event names are `domain:verb`.** All 4 names (`sync:start`, `sync:success`, `sync:error`, `metadata:complete`) follow it.
-
-**P16. Svelte 5 runes everywhere in app components.** `$state`, `$derived` and `$props` are used, and grep for `export let` (Svelte 4 props) in `src/lib/*.svelte` and `App.svelte` finds 0 hits. Shared state uses `svelte/store` writables (`repos`, `settings`), read with `$store` auto-subscription.
-
-**P17. UI primitives come from shadcn-svelte** (`$lib/components/ui/*`, generated through `components.json`). App components compose them and don't restyle them.
-
-**P18. Commit messages follow `[type]: summary`** (`feat`, `fix`, `init`). 8 of 9 commits follow it. The exception is the GitHub-generated "Initial commit".
-
-**P19. Logging is `fmt.Print*` with emoji prefixes** (🔥 SyncMetadata, 🚀 engine and auto-sync, ✅ success, ❌ error, 📂 DB path). There are no levels and no file sink. 17 call sites.
+- **Go:** one package per concern under `core/`. Tests sit beside the code and use the fakes in `core/testsupport`. Times are stored as fixed-width UTC text (`core/index/db.go:126`).
+- **Frontend:** Svelte 5 runes, Tailwind 4. The status words, glyphs and sentences are defined once, in `frontend/src/lib/status.ts`, and sizes are formatted the same way as Go (`frontend/src/lib/format.ts:14`).
+- **Words:** the user-facing words are fixed ([glossary.md](glossary.md)). Use "current version only", never "shallow clone", in anything the user reads.
+- **Commits:** `[type]: summary`, for example `[feat]: …`, `[fix]: …`, `[docs]: …`, `[build]: …` (from `git log`).

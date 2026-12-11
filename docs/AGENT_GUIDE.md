@@ -1,93 +1,98 @@
 # Agent guide: StarVault
 
-> Dense brief for AI coding sessions. Last verified against commit `68c7150` plus the uncommitted working tree on 2026-12-10. Read this first, then go to the linked docs as you need them.
+> Dense brief for AI coding sessions. Verified against commit `d915266` (branch `phase-1-first-minute`) on 2026-12-11. Read this first, then the linked docs as you need them.
 
 ## What it is, in one paragraph
 
-A Wails v2 desktop app (Go 1.24+ and a Svelte 5/TS/Tailwind 4/shadcn-svelte UI) that archives a GitHub user's **public starred repos** as **shallow clones** into a local folder. State lives in SQLite (`~/.starvault/starvault.db`, one real table, `repositories`) and JSON (`~/.starvault/config.json`). There's no server and no tests. The total app code is about 2.5k lines.
+A Wails v3 desktop app: a Go 1.26 core (`core/`) behind a thin shell (`main.go`, `vaultservice.go`), and a Svelte 5 + TypeScript + Tailwind 4 window (`frontend/src`). It keeps a git copy of every **public repo a GitHub user starred** in a vault folder (`<vault>/<owner>/<repo>`), downloading **smallest first**. Full history up to 1 GB, current version only (a depth-1 clone) up to 8 GB, and anything bigger waits for an OK that phase 1 can't give yet. Facts live in a per-vault SQLite index (`modernc.org/sqlite`, pure Go, WAL, FTS5) in StarVault's data folder. Status is **derived, never stored**. Tests run the whole flow against a fake GitHub and local git fixtures. This is phase 1 of [docs/redesign](redesign/README.md): first downloads only, no updates.
 
 ## Where things live
 
 | Need to change… | Go to |
 |---|---|
-| Anything the UI can call | `app.go` (every exported `*App` method is bound to JS). The SQL is inline here too. |
-| Process wiring, window, embed | `main.go` |
-| Settings shape and defaults | `internal/config/config.go → Settings`, `NewManager` |
-| Schema | `internal/database/sqlite.go → migrate` (`CREATE TABLE IF NOT EXISTS` only; there's no migration system) |
-| Clone/pull logic | `internal/engine/git.go → SyncRepo` |
-| Concurrency, status updates, per-repo events | `internal/engine/pool.go` |
-| Event handling and top-level UI | `frontend/src/App.svelte` |
-| Settings UI and persistence | `frontend/src/lib/SettingsView.svelte`, `frontend/src/stores/settingsStore.ts` |
-| First-run flow | `frontend/src/lib/OnboardingWizard.svelte`, `App.CompleteOnboarding` |
-| Large-repo approval | `frontend/src/lib/LargeRepoModal.svelte`, `App.DownloadRepositories` |
-| Generated bindings | `frontend/wailsjs/**`. **Regenerate, never hand-edit.** |
+| Anything the window can call | `vaultservice.go` (each exported `VaultService` method is bound), which forwards to `core/vault` (`service.go`, `create.go`, `queries.go`, `estimate.go`) |
+| Process wiring, window, single instance | `main.go` |
+| Development-only overrides (fake GitHub, git base, disk margin) | `overrides_dev.go`. Its release twin is `overrides_prod.go`. |
+| Status words and how they're derived | `core/domain/status.go` **and** its SQL mirror `core/index/status.go`. Change both. |
+| History policy, size estimates | `core/domain/history.go` |
+| Every tunable number (thresholds, margin, workers, page size) | `core/domain/tuning.go` |
+| Problem codes and the `Problem` type | `core/domain/problem.go` |
+| Index schema | `core/index/migrations/0001_init.sql`. Add a new numbered file; never edit a shipped one. |
+| Index reads (library page, detail, counts, Find compilation) | `core/index/read.go` |
+| Index writes (stars upsert, download lifecycle, holds) | `core/index/write.go` |
+| Find grammar | `core/query/query.go` (parse) and `core/index/read.go:159` (compile to SQL) |
+| GitHub API | `core/github/client.go`, `core/github/login.go` |
+| git invocation, hardening, clone | `core/gitengine/engine.go`, `core/gitengine/clone.go` |
+| Download scheduling, failures, adoption | `core/vault/scheduler.go` |
+| Star list import | `core/vault/listing.go` |
+| Disk margin and reservations | `core/diskguard/diskguard.go` |
+| Data folder, editors, file manager | `core/platform/dirs.go`, `core/platform/openers.go` |
+| Welcome screen | `frontend/src/lib/Welcome.svelte` |
+| Library, keyboard, summary line | `frontend/src/lib/Library.svelte`, `RepoList.svelte`, `RepoDetail.svelte`, `summary.ts`, `status.ts` |
+| The window's only door to Go | `frontend/src/lib/api.ts` |
+| Fake GitHub for tests and dev runs | `core/testsupport/`, `tools/fakegithub/main.go` |
+| Generated bindings | `frontend/bindings/` is **gitignored and regenerated** by every build. Never hand-edit it. |
 
 ## Invariants: don't break these
 
-1. **`repositories.name` is the identity key and is `UNIQUE`.** The `ON CONFLICT(name)` upsert in `SyncMetadata`, event payloads and `repoStore.updateRepoStatus` all depend on it.
-2. **Status vocabulary is exactly `pending | skipped | syncing | synced | error`.** Only `pending` rows are ever enqueued (`StartSync`), and the UI's Review modal relies on `skipped`. If you add a status, update `StartSync`, the upsert `CASE`, `RepoCard` `statusVariant`, and the `repoStore` comment.
-3. **`internal/engine` must not import Wails.** UI notification goes through the injected `Pool.EventEmitter`. This keeps the pool testable.
-4. **Never call `runtime.*` with a nil or non-Wails context.** Wails `log.Fatal`s. Code that emits must run after `App.startup` has set `a.ctx`.
-5. **The event contract** (`sync:start`, `sync:success`, `sync:error`, `metadata:complete`, with payloads `{name}` / `{name,msg}` / `{msg}`) is consumed in `App.svelte`. The magic names `"Fetching GitHub Stars..."`, `"System"` and `"GitHub API"` change how the UI handles an event, so keep them or change both sides together.
-6. **Changing a bound method's signature or a returned struct** requires regenerating `frontend/wailsjs` (`wails dev` or `wails build`) and committing it.
-7. **The `frontend/dist` embed:** don't rename the folder without changing `//go:embed all:frontend/dist` in `main.go`.
-8. **Don't put secrets in logs.** `SyncMetadata` logs only `len(token)`. Keep it that way.
+1. **`core/` never imports Wails** (`go list -deps ./core/...` has no `wailsapp`; **Ran**). UI concerns stay in `vaultservice.go` and `frontend/`.
+2. **Status is never stored.** If you change `domain.DeriveStatus` (`core/domain/status.go:54`), change `statusSQL` (`core/index/status.go:13`) the same way, and keep `TestStatusSQLMatchesDerive` (`core/index/index_test.go:104`) passing. `NextDownloads` (`core/index/write.go:174`) and `Counts` (`core/index/read.go:353`) repeat the "held" condition too.
+3. **Identity is GitHub's numeric id**, never the name: `repos.github_id` and `sources.github_user_id` are the unique keys (`core/index/migrations/0001_init.sql:14`, `:24`). Names are updated on rename.
+4. **Lists cross to the window as `[]`, never `null`.** Initialise slices you return (see `core/index/read.go:110`, `core/vault/queries.go:50`). See [gotchas.md](gotchas.md#lists-must-reach-the-window-as--never-null).
+5. **Bindings are generated as classes** (`build/Taskfile.yml:191`). Don't add `-i`.
+6. **Bound methods return `*domain.Problem` through `fail()`** (`vaultservice.go:80`), never a bare `error` string, so the window gets a code and a sentence.
+7. **Release builds never fall back to the system git** (`core/gitengine/prod.go:5`, `core/gitengine/engine.go:325`). Don't add a PATH lookup outside `!production` files.
+8. **Development overrides exist only under `//go:build !production`** (`overrides_dev.go:1`, `core/gitengine/dev.go:1`). A release build must not be pointable at another GitHub.
+9. **Nothing in a vault is deleted except staging.** `os.RemoveAll` is only called on `.starvault/staging` entries (`core/vault/create.go:414`, `core/vault/scheduler.go:149`, `:171`).
+10. **git gets argv, never a shell, and URLs built from GitHub's `full_name`**, which is validated first (`core/gitengine/engine.go:105`, `core/github/login.go:52`).
 
 ## Commands that verify a change
 
 ```bash
-cd frontend && npm ci && npm run build   # must succeed before any go build
-go vet ./... && go build ./...
-go test ./...                             # no tests exist yet; passes trivially
-cd frontend && npx svelte-check --output machine | grep ' ERROR ' | grep -vc wailsjs   # expect 0
-wails build -clean                        # end-to-end packaging check (~25 s)
+go vet ./core/... ./tools/... && go test ./core/... ./tools/...   # ~25 s; needs git ≥ 2.40 on PATH
+go test -tags production ./core/gitengine/                         # release-only behaviour
+cd frontend && npm ci && cd .. && wails3 task common:generate:bindings && (cd frontend && npm run check && npm run build)
+go vet ./... && go test ./...                                      # needs frontend/dist from npm run build
+wails3 build                                                       # release build into bin/
 ```
-`npm run check` on its own reports 99 errors, all in generated `wailsjs` JS. Treat only non-`wailsjs` errors as real.
 
-For manual testing, run `wails dev` with an overridden `HOME`, so you don't touch the real `~/.starvault` or hit GitHub. Seed the DB with rows whose `url` is a local git repo path. See [development.md](development.md#running-the-app).
+`go test ./...` and `go vet ./...` fail with `pattern all:frontend/dist: no matching files found` until the frontend is built (**Ran**). CI runs the steps in this order (`.github/workflows/ci.yml:44`). See [development.md](development.md#verifying-a-change).
 
-## Traps (each one has bitten, or will)
+To try the app without the network or your real data, run it against the fake GitHub: [development.md § Running against the fake GitHub](development.md#running-against-the-fake-github).
 
-- `GetRepos` doesn't return `last_sync`, `local_path` or `github_id`. The frontend shows "2027y ago" and a blank path. (B5 in [gotchas.md](gotchas.md#known-bugs))
-- The default size limit is **1 MB**, not 50. (B1)
-- `StartSync` enqueues duplicates for rows still `pending`. (B3)
-- `max_workers` is read once at startup, and a cleared input saves `0`, which means no workers and a hang. (B4, B7)
-- Nothing re-runs `SyncMetadata` after onboarding, and Settings has no username field. (B2)
-- `syncing` and `error` rows are never retried (B6), and `synced` rows are never pulled again (B18). Only `pending` rows are ever queued.
-- Bound methods return status strings, not errors, and the frontend ignores them. Surface failures through events if the user needs to see them.
-- `settingsStore.setKey` saves the whole config on every keystroke.
-- `local_path` is fixed at row insert. `RootPath` changes don't propagate.
-- `.gitignore`'s `coverage.*` swallows any file named `coverage.*`, including `docs/_onboarding/coverage.md`.
-- The repo may carry uncommitted user edits. Check `git status` before assuming `HEAD` is what runs. AutoSync, for example, exists only in the working tree as of 2026-12-10.
+## Traps
+
+- `go run .` and plain `go build` make a **development** build: the overrides are compiled in and the system git is used. Only `-tags production` (which `wails3 build` adds) makes a release build ([gotchas.md](gotchas.md#the-production-build-tag)).
+- A release build from this branch has no bundled git yet, so it can't create or open a vault unless `STARVAULT_GIT` names one: `start` fails with `git.missing` (`core/vault/create.go:346`; **Inferred**, not run; [gotchas.md](gotchas.md#release-builds-never-use-the-system-git)).
+- `wails3 dev` with no overrides uses the **real GitHub** (anonymous, 60 requests an hour) and your **real data folder**. Set `STARVAULT_DATA_DIR` for experiments.
+- `statusSQL` contains exactly one `?`, which callers replace by text with a named parameter (`core/index/read.go:86`). Don't add another.
+- Change events are coalesced for up to 100 ms, and an empty `repoIds` means "anything may have changed" (`core/vault/service.go:149`, `frontend/src/lib/Library.svelte:56`).
+- Progress events are dropped when the event queue is full; never rely on seeing every one (`core/vault/service.go:133`).
+- Disk holds are remembered only in memory, and every disk hold is released at the next launch (`core/vault/create.go:326`).
+- `allowed`, `upstream = 'gone'`, the `spaceLimit` and `runaway` holds, `added` sources and the activity log exist in the schema, but phase 1 never sets or reads them. Don't assume a code path exercises them ([gotchas.md](gotchas.md#what-phase-1-leaves-out)).
+- A second launch focuses the running instance and exits (`main.go:31`), including a dev run while another StarVault is open (**Inferred**).
 
 ## Recipes
 
-These are assembled from the code. Neither has been done in this repo yet.
+**Add a repo fact from GitHub (e.g. `homepage`):**
+1. `core/domain/types.go → UpstreamRepo`, and `core/github/client.go → apiRepo` and `toDomain`.
+2. A new migration `core/index/migrations/0002_….sql` with `ALTER TABLE repos ADD COLUMN …`. `migrate` applies it at the next open (`core/index/db.go:89`). If the column is searchable, rebuild the FTS triggers too.
+3. `UpsertStars` (`core/index/write.go:110`): the INSERT columns, `DO UPDATE SET`, and the `WHERE … IS NOT` change check, or a changed value won't bump the revision.
+4. `RepoRow` or `RepoDetail`, plus the SELECT and `Scan` in `ListRepos` and `Repo` (`core/index/read.go`).
+5. The fake GitHub's JSON (`core/testsupport/fakegithub.go:164`), and a test.
+6. Regenerate bindings; use the field in `RepoDetail.svelte`.
 
-**Add a repo field from GitHub (e.g. `description`):**
-1. `app.go → GithubRepo` (JSON tag).
-2. `sqlite.go → migrate`. `CREATE TABLE IF NOT EXISTS` won't alter existing DBs, so add an `ALTER TABLE … ADD COLUMN` guarded by a column check, or accept that existing users must delete the DB.
-3. `SyncMetadata` upsert: the INSERT columns, plus `DO UPDATE SET` if the field should refresh.
-4. `GetRepos` SELECT **and** Scan into the struct. Don't repeat the `last_sync` mistake.
-5. `models.Repo` (snake_case tag).
-6. Regenerate `frontend/wailsjs`.
-7. `repoStore.ts → Repo`.
-8. `RepoCard.svelte` / `RepoTable.svelte`.
+**Add a bound action (e.g. "Retry now"):**
+1. A method on `vault.Service` that returns `*domain.Problem` and does its work on the vault's goroutines, then calls `v.kick()` and `s.changed(rev, ids...)`.
+2. A one-line forwarder on `VaultService` that wraps the result in `fail()`.
+3. Regenerate bindings, call it through `VS` in `frontend/src/lib/api.ts`, and show `asProblem(e).sentence` on failure.
 
-Existing rows get values only on the next `SyncMetadata`, which currently has no UI trigger.
-
-**Add a backend action (e.g. "retry failed" or "refresh stars"):**
-1. Add an exported method on `App` in `app.go`. Return a status string to match the existing style, or `error` if you also make the UI handle rejections.
-2. Run long work in a goroutine and report through events.
-3. Regenerate the bindings.
-4. Call it from `App.svelte`, which owns the header buttons and the event handlers.
-
-For a retry, `DownloadRepositories(ids)` already moves any rows to `pending` and syncs, so a UI-only button can call it with the ids of `error` rows. Mind duplicate enqueueing (B3). For a refresh, `SyncMetadata` is already bound, so `go`-wrap it in a new method and add a button.
+**Add a Find key:** add it to `keys` (`core/query/query.go:40`) and to `parseValue`, compile it in `compileTerm` (`core/index/read.go:159`), and extend `TestFind` (`core/index/index_test.go:213`).
 
 ## Before claiming a fix works
 
-There are no tests, so add one. The pool, `config` and the DB-only bound methods (`GetRepos`, `StartSync`, `DownloadRepositories`, `GetVaultStats`) can be tested in plain `go test` with `t.TempDir()`. Construct them through `database.NewService(dir)`, `config.NewManager(dir)`, `engine.NewPool(db, n)` and `NewApp(...)`, as `docs/_onboarding/probe_test.go.txt` does. Use local `git init` repos as clone sources.
+Write or extend a test against the fakes. `core/vault/vault_test.go:53` (`newWorld`) builds a fake GitHub user with git fixtures, a temp data folder and a fake disk, and `waitFor` polls `Summary` until a condition holds. Most flows already have a test to copy: `TestFirstMinute`, `TestSmallestFirst`, `TestQuitMidDownloadAndResume`, `TestDiskMarginPausesAndResumes`, `TestRateLimitedListingKeepsDownloading`, `TestReopenExistingVaultFolder`.
 
 ## More
 
-[README.md](README.md) · [architecture.md](architecture.md) · [data-model.md](data-model.md) · [key-flows.md](key-flows.md) · [principles.md](principles.md) · [configuration.md](configuration.md) · [gotchas.md](gotchas.md)
+[README.md](README.md) · [architecture.md](architecture.md) · [data-model.md](data-model.md) · [key-flows.md](key-flows.md) · [principles.md](principles.md) · [configuration.md](configuration.md) · [development.md](development.md) · [gotchas.md](gotchas.md) · [glossary.md](glossary.md)

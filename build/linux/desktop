@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Name=StarVault
+Comment=Keeps a safe local copy of the GitHub repos you star
+# The Exec line includes %u to pass the URL to the application
+Exec=/usr/local/bin/starvault %u
+Terminal=false
+Type=Application
+Icon=starvault
+Categories=Utility;
+StartupWMClass=starvault
+
+ 

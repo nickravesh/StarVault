@@ -4,6 +4,7 @@
     "useDefineForClassFields": true,
     "module": "ESNext",
     "moduleResolution": "bundler",
+    "verbatimModuleSyntax": true,
     "resolveJsonModule": true,
     "allowJs": true,
     "checkJs": true,
@@ -12,20 +13,12 @@
     "noEmit": true,
     "skipLibCheck": true,
     "esModuleInterop": true,
-    "allowSyntheticDefaultImports": true,
-    "baseUrl": ".",
-    "types": ["vite/client", "svelte"],
+    "types": ["vite/client", "svelte", "node"],
     "paths": {
       "$lib": ["./src/lib"],
-      "$lib/*": ["./src/lib/*"]
+      "$lib/*": ["./src/lib/*"],
+      "$bindings/*": ["./bindings/*"]
     }
   },
-  "include": [
-    "src/**/*.d.ts",
-    "src/**/*.ts",
-    "src/**/*.js",
-    "src/**/*.svelte",
-    "wailsjs/**/*.ts",
-    "wailsjs/**/*.js"
-  ]
+  "include": ["src/**/*.ts", "src/**/*.js", "src/**/*.svelte", "bindings/**/*.ts", "bindings/**/*.js", "vite.config.ts"]
 }

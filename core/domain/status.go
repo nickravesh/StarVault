@@ -1,0 +1,67 @@
+package domain
+
+import "time"
+
+// Status is the one word the UI shows for a repo. It's derived from facts by
+// DeriveStatus and never stored (ADR-010).
+type Status string
+
+const (
+	StatusGone       Status = "gone"       // "Gone from GitHub"
+	StatusCantUpdate Status = "cantUpdate" // "Can't update"
+	StatusNeedsOK    Status = "needsOK"    // "Needs your OK"
+	StatusUpdating   Status = "updating"   // "Updating"
+	StatusSafe       Status = "safe"       // "Safe"
+)
+
+// AllStatuses lists every status in the order DeriveStatus checks them.
+var AllStatuses = []Status{StatusGone, StatusCantUpdate, StatusNeedsOK, StatusUpdating, StatusSafe}
+
+// StatusFacts are the stored facts a status is derived from.
+type StatusFacts struct {
+	Upstream Upstream
+	// ProblemCode is the repo's current problem, or "" if it has none.
+	ProblemCode string
+	// ProblemSince is when the current problem began. Zero if none.
+	ProblemSince time.Time
+	Hold         Hold
+	// Allowed is set when the user has allowed a held repo, with the
+	// history they chose. Empty if not allowed.
+	Allowed History
+	// HasCopy reports whether a copy exists in the vault.
+	HasCopy bool
+	// Busy reports whether an operation for the repo is running or queued.
+	Busy bool
+}
+
+// Held reports whether the repo is waiting for the user's OK. Holds about
+// size or runaway rewrites end when the user allows the repo; holds about
+// space end only when there's space again.
+func (f StatusFacts) Held() bool {
+	switch f.Hold {
+	case HoldNone:
+		return false
+	case HoldSize, HoldRunaway:
+		return f.Allowed == ""
+	default:
+		return true
+	}
+}
+
+// DeriveStatus computes a repo's status from its facts. The first matching
+// rule wins (system design §2, "Status words"). index.StatusSQL mirrors this
+// function, and both are tested against the same table.
+func DeriveStatus(f StatusFacts, now time.Time) Status {
+	switch {
+	case f.Upstream == UpstreamGone || f.Upstream == UpstreamBlocked:
+		return StatusGone
+	case f.ProblemCode != "" && !f.ProblemSince.IsZero() && now.Sub(f.ProblemSince) > CantUpdateAfter:
+		return StatusCantUpdate
+	case f.Held():
+		return StatusNeedsOK
+	case f.Busy || !f.HasCopy:
+		return StatusUpdating
+	default:
+		return StatusSafe
+	}
+}

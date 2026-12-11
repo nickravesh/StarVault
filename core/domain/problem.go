@@ -1,0 +1,100 @@
+package domain
+
+import (
+	"fmt"
+	"strings"
+	"time"
+	"unicode"
+)
+
+// Problem codes. They're stable: the UI, the CLI and the index store them.
+const (
+	CodeOffline      = "net.offline"
+	CodeRateLimited  = "github.rateLimited"
+	CodeUserNotFound = "github.userNotFound"
+	CodeGitHubFailed = "github.failed"
+	CodeInvalidLogin = "input.login"
+	CodeInvalidPath  = "input.path"
+	CodeGitFailed    = "git.failed"
+	CodeGitMissing   = "git.missing"
+	CodeDiskMargin   = "disk.margin"
+	CodeVaultExists  = "vault.exists"
+	CodeVaultMissing = "vault.missing"
+	CodeVaultNewer   = "vault.newerFormat"
+	CodeNoVault      = "vault.none"
+	CodeRepoNotFound = "repo.notFound"
+	CodeOpenFailed   = "open.failed"
+	CodeInternal     = "internal"
+)
+
+// Scope says what a problem is about.
+type Scope string
+
+const (
+	ScopeVault  Scope = "vault"
+	ScopeSource Scope = "source"
+	ScopeRepo   Scope = "repo"
+	ScopeInput  Scope = "input"
+)
+
+// Retry says how a problem may clear.
+type Retry struct {
+	// Kind is "never", "auto" or "user".
+	Kind string `json:"kind"`
+	// At is when an automatic retry happens, if known.
+	At time.Time `json:"at,omitzero"`
+}
+
+// Problem is a typed reason that something can't progress (system design §4).
+// It's a value, returned instead of a bare error string.
+type Problem struct {
+	Code     string   `json:"code"`
+	Scope    Scope    `json:"scope"`
+	Sentence string   `json:"sentence"` // user-facing, in the voice of spec §9
+	Detail   string   `json:"detail"`   // technical, redacted
+	Retry    Retry    `json:"retry"`
+	Actions  []string `json:"actions"`
+}
+
+// Error lets a Problem travel as a Go error.
+func (p *Problem) Error() string {
+	if p.Detail != "" {
+		return p.Code + ": " + p.Detail
+	}
+	return p.Code + ": " + p.Sentence
+}
+
+// NewProblem builds a problem with a user sentence and technical detail.
+func NewProblem(code string, scope Scope, sentence, detail string) *Problem {
+	return &Problem{Code: code, Scope: scope, Sentence: sentence, Detail: CleanDetail(detail), Retry: Retry{Kind: "user"}, Actions: []string{}}
+}
+
+// Internal wraps an unexpected error as a problem.
+func Internal(err error) *Problem {
+	return NewProblem(CodeInternal, ScopeVault, "Something went wrong inside StarVault.", err.Error())
+}
+
+// Internalf is Internal with formatting.
+func Internalf(format string, args ...any) *Problem {
+	return Internal(fmt.Errorf(format, args...))
+}
+
+// CleanDetail strips control characters (terminal escapes in git's stderr,
+// for example) and trims technical detail to a sensible length.
+func CleanDetail(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\t' {
+			return r
+		}
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, s)
+	s = strings.TrimSpace(s)
+	const max = 2000
+	if len(s) > max {
+		s = s[:max] + "…"
+	}
+	return s
+}

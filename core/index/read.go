@@ -1,0 +1,353 @@
+package index
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"starvault/core/domain"
+	"starvault/core/query"
+)
+
+// Sort is a library sort order.
+type Sort string
+
+const (
+	SortStarred Sort = "starred" // newest star first (default)
+	SortName    Sort = "name"
+	SortUpdated Sort = "updated"
+	SortSize    Sort = "size"
+	SortStatus  Sort = "status" // things needing attention first
+)
+
+// ListRequest asks for one page of the library.
+type ListRequest struct {
+	Query  string `json:"query"`
+	Sort   Sort   `json:"sort"`
+	Offset int    `json:"offset"`
+	Limit  int    `json:"limit"`
+}
+
+// RepoRow is one row of the library.
+type RepoRow struct {
+	ID          int64          `json:"id"`
+	FullName    string         `json:"fullName"`
+	Description string         `json:"description"`
+	Language    string         `json:"language"`
+	Status      domain.Status  `json:"status"`
+	History     domain.History `json:"history"`
+	Hold        domain.Hold    `json:"hold"`
+	// SizeBytes is measured once a copy exists, and an estimate before.
+	SizeBytes      int64     `json:"sizeBytes"`
+	SizeIsEstimate bool      `json:"sizeIsEstimate"`
+	UpdatedAt      time.Time `json:"updatedAt,omitzero"`
+	StarredAt      time.Time `json:"starredAt,omitzero"`
+	PushedAt       time.Time `json:"pushedAt,omitzero"`
+	Stars          int       `json:"stars"`
+	Archived       bool      `json:"archived"`
+	ProblemCode    string    `json:"problemCode"`
+}
+
+// Page is a page of the library. Offsets let a virtual list fetch any
+// window directly; Revision tells the UI which index state it reflects.
+type Page struct {
+	Revision int64     `json:"revision"`
+	Total    int       `json:"total"`
+	Offset   int       `json:"offset"`
+	Rows     []RepoRow `json:"rows"`
+	Notes    []string  `json:"notes"`
+}
+
+// sizeSQL is the size shown in the library: measured once kept, otherwise
+// the estimate for the repo's history.
+const sizeSQL = `(CASE WHEN r.disk_bytes > 0 THEN r.disk_bytes
+	WHEN r.history = 'current' THEN CAST(r.upstream_size_kb * 1024 * %g AS INTEGER)
+	ELSE CAST(r.upstream_size_kb * 1024 * %g AS INTEGER) END)`
+
+var sizeExpr = fmt.Sprintf(sizeSQL, domain.CurrentDiskFactor, domain.FullDiskFactor)
+
+const starredSQL = `(SELECT MAX(m.starred_at) FROM memberships m WHERE m.repo_id = r.id AND m.left_at IS NULL)`
+
+// ListRepos returns one page of the library, filtered by a Find query.
+func (db *DB) ListRepos(ctx context.Context, req ListRequest, now time.Time) (Page, error) {
+	if req.Limit <= 0 || req.Limit > 1000 {
+		req.Limit = 200
+	}
+	if req.Offset < 0 {
+		req.Offset = 0
+	}
+	q, notes := query.Parse(req.Query)
+	a := &args{}
+	cutoff := a.add(cantUpdateCutoff(now))
+	status := strings.Replace(statusSQL, "?", cutoff, 1)
+	where, err := compileFilter(q, a, status)
+	if err != nil {
+		return Page{}, err
+	}
+	var order string
+	switch req.Sort {
+	case SortName:
+		order = `lower(r.full_name), r.id`
+	case SortUpdated:
+		order = `r.last_updated_at DESC NULLS LAST, lower(r.full_name), r.id`
+	case SortSize:
+		order = sizeExpr + ` DESC, r.id`
+	case SortStatus:
+		order = fmt.Sprintf(statusRankSQL, status) + `, lower(r.full_name), r.id`
+	default:
+		order = `starred_at DESC NULLS LAST, r.id DESC`
+	}
+
+	tx, err := db.r.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return Page{}, err
+	}
+	defer tx.Rollback()
+	page := Page{Offset: req.Offset, Notes: notes, Rows: []RepoRow{}}
+	if err := tx.QueryRowContext(ctx, `SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'revision'`).Scan(&page.Revision); err != nil {
+		return Page{}, err
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM repos r WHERE `+where, a.list...).Scan(&page.Total); err != nil {
+		return Page{}, err
+	}
+	limit, offset := a.add(req.Limit), a.add(req.Offset)
+	rows, err := tx.QueryContext(ctx, `
+		SELECT r.id, r.full_name, r.description, r.language, `+status+`, r.history, r.hold,
+			`+sizeExpr+`, r.disk_bytes = 0, r.last_updated_at, `+starredSQL+` AS starred_at, r.upstream_pushed_at,
+			r.stars, r.archived, r.problem_code
+		FROM repos r WHERE `+where+` ORDER BY `+order+` LIMIT `+limit+` OFFSET `+offset, a.list...)
+	if err != nil {
+		return Page{}, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var row RepoRow
+		var updated, starred, pushed sql.NullString
+		if err := rows.Scan(&row.ID, &row.FullName, &row.Description, &row.Language, &row.Status, &row.History, &row.Hold,
+			&row.SizeBytes, &row.SizeIsEstimate, &updated, &starred, &pushed, &row.Stars, &row.Archived, &row.ProblemCode); err != nil {
+			return Page{}, err
+		}
+		row.UpdatedAt, row.StarredAt, row.PushedAt = parseTS(updated), parseTS(starred), parseTS(pushed)
+		page.Rows = append(page.Rows, row)
+	}
+	return page, rows.Err()
+}
+
+// compileFilter turns a parsed query into a WHERE clause over repos r.
+func compileFilter(q query.Query, a *args, status string) (string, error) {
+	conds := []string{"r.removed_at IS NULL"}
+	for _, t := range q.Terms {
+		c, err := compileTerm(t, a, status)
+		if err != nil {
+			return "", err
+		}
+		if t.Neg {
+			c = "NOT " + c
+		}
+		conds = append(conds, c)
+	}
+	return strings.Join(conds, " AND "), nil
+}
+
+func compileTerm(t query.Term, a *args, status string) (string, error) {
+	switch t.Key {
+	case "":
+		fts := `"` + strings.ReplaceAll(t.Value, `"`, `""`) + `"*`
+		return fmt.Sprintf(`(r.id IN (SELECT rowid FROM repos_fts WHERE repos_fts MATCH %s) OR r.full_name LIKE %s ESCAPE '\')`,
+			a.add(fts), a.add("%"+likeEscape(t.Value)+"%")), nil
+	case "owner":
+		return fmt.Sprintf(`lower(substr(r.full_name, 1, instr(r.full_name, '/') - 1)) = %s`, a.add(t.Value)), nil
+	case "topic":
+		return fmt.Sprintf(`EXISTS (SELECT 1 FROM json_each(r.topics_json) WHERE lower(value) = %s)`, a.add(t.Value)), nil
+	case "lang":
+		return fmt.Sprintf(`lower(r.language) = %s`, a.add(t.Value)), nil
+	case "from":
+		if t.Value == "added" {
+			return `EXISTS (SELECT 1 FROM memberships m JOIN sources s ON s.id = m.source_id
+				WHERE m.repo_id = r.id AND m.left_at IS NULL AND s.kind = 'added')`, nil
+		}
+		return fmt.Sprintf(`EXISTS (SELECT 1 FROM memberships m JOIN sources s ON s.id = m.source_id
+			WHERE m.repo_id = r.id AND m.left_at IS NULL AND s.kind = 'stars' AND lower(s.login) = %s)`, a.add(t.Value)), nil
+	case "is":
+		switch t.Value {
+		case "safe", "updating", "gone":
+			return fmt.Sprintf(`%s = %s`, status, a.add(t.Value)), nil
+		case "held", "needs-ok":
+			return status + ` = 'needsOK'`, nil
+		case "cant-update":
+			return status + ` = 'cantUpdate'`, nil
+		case "current-only":
+			return `r.history = 'current'`, nil
+		case "full-history":
+			return `r.history = 'full'`, nil
+		case "unstarred":
+			return `NOT EXISTS (SELECT 1 FROM memberships m WHERE m.repo_id = r.id AND m.left_at IS NULL)`, nil
+		default: // recognised, but no repo has these facts yet
+			return `0`, nil
+		}
+	case "size":
+		op := t.Op
+		if op == "=" {
+			op = ">="
+		}
+		return fmt.Sprintf(`%s %s %s`, sizeExpr, op, a.add(t.Bytes)), nil
+	case "starred":
+		return fmt.Sprintf(`EXISTS (SELECT 1 FROM memberships m WHERE m.repo_id = r.id AND m.left_at IS NULL AND %s)`,
+			periodCond("m.starred_at", t, a)), nil
+	case "pushed":
+		return periodCond("r.upstream_pushed_at", t, a), nil
+	}
+	return "", fmt.Errorf("unknown query key %q", t.Key)
+}
+
+// periodCond compares a time column with a term's period [From, To).
+func periodCond(col string, t query.Term, a *args) string {
+	switch t.Op {
+	case "<":
+		return fmt.Sprintf(`%s < %s`, col, a.add(ts(t.From)))
+	case "<=":
+		return fmt.Sprintf(`%s < %s`, col, a.add(ts(t.To)))
+	case ">":
+		return fmt.Sprintf(`%s >= %s`, col, a.add(ts(t.To)))
+	case ">=":
+		return fmt.Sprintf(`%s >= %s`, col, a.add(ts(t.From)))
+	default:
+		return fmt.Sprintf(`(%s >= %s AND %s < %s)`, col, a.add(ts(t.From)), col, a.add(ts(t.To)))
+	}
+}
+
+// RepoDetail is everything the detail pane shows about one repo.
+type RepoDetail struct {
+	RepoRow
+	GitHubID        int64     `json:"githubId"`
+	Topics          []string  `json:"topics"`
+	DefaultBranch   string    `json:"defaultBranch"`
+	Folder          string    `json:"folder"`
+	Fork            bool      `json:"fork"`
+	UpstreamSizeKB  int64     `json:"upstreamSizeKb"`
+	Upstream        string    `json:"upstream"`
+	LastCheckedAt   time.Time `json:"lastCheckedAt,omitzero"`
+	ProblemSince    time.Time `json:"problemSince,omitzero"`
+	ProblemSentence string    `json:"problemSentence"`
+	ProblemDetail   string    `json:"problemDetail"`
+	FirstSeenAt     time.Time `json:"firstSeenAt"`
+	// Sources says where the repo comes from, e.g. "stars:maya-dev" or "added".
+	Sources []string `json:"sources"`
+}
+
+// ErrNotFound means no repo has the given id.
+var ErrNotFound = errors.New("not found")
+
+// Repo returns one repo's details.
+func (db *DB) Repo(ctx context.Context, id int64, now time.Time) (RepoDetail, error) {
+	a := &args{}
+	status := strings.Replace(statusSQL, "?", a.add(cantUpdateCutoff(now)), 1)
+	idArg := a.add(id)
+	var d RepoDetail
+	var updated, starred, pushed, checked, since, first sql.NullString
+	var folder sql.NullString
+	var topics string
+	err := db.r.QueryRowContext(ctx, `
+		SELECT r.id, r.full_name, r.description, r.language, `+status+`, r.history, r.hold,
+			`+sizeExpr+`, r.disk_bytes = 0, r.last_updated_at, `+starredSQL+`, r.upstream_pushed_at, r.stars, r.archived, r.problem_code,
+			r.github_id, r.topics_json, r.default_branch, r.folder, r.fork, r.upstream_size_kb, r.upstream,
+			r.last_checked_at, r.problem_since, r.problem_sentence, r.problem_detail, r.first_seen_at
+		FROM repos r WHERE r.id = `+idArg, a.list...).Scan(
+		&d.ID, &d.FullName, &d.Description, &d.Language, &d.Status, &d.History, &d.Hold,
+		&d.SizeBytes, &d.SizeIsEstimate, &updated, &starred, &pushed, &d.Stars, &d.Archived, &d.ProblemCode,
+		&d.GitHubID, &topics, &d.DefaultBranch, &folder, &d.Fork, &d.UpstreamSizeKB, &d.Upstream,
+		&checked, &since, &d.ProblemSentence, &d.ProblemDetail, &first)
+	if errors.Is(err, sql.ErrNoRows) {
+		return d, ErrNotFound
+	}
+	if err != nil {
+		return d, err
+	}
+	d.UpdatedAt, d.StarredAt, d.PushedAt = parseTS(updated), parseTS(starred), parseTS(pushed)
+	d.LastCheckedAt, d.ProblemSince, d.FirstSeenAt = parseTS(checked), parseTS(since), parseTS(first)
+	d.Folder = folder.String
+	d.Topics = []string{}
+	_ = json.Unmarshal([]byte(topics), &d.Topics)
+	rows, err := db.r.QueryContext(ctx, `
+		SELECT s.kind, s.login FROM memberships m JOIN sources s ON s.id = m.source_id
+		WHERE m.repo_id = ? AND m.left_at IS NULL ORDER BY s.id`, id)
+	if err != nil {
+		return d, err
+	}
+	defer rows.Close()
+	d.Sources = []string{}
+	for rows.Next() {
+		var kind, login string
+		if err := rows.Scan(&kind, &login); err != nil {
+			return d, err
+		}
+		if kind == string(domain.SourceAdded) {
+			d.Sources = append(d.Sources, "added")
+		} else {
+			d.Sources = append(d.Sources, "stars:"+login)
+		}
+	}
+	return d, rows.Err()
+}
+
+// Counts are the figures behind the summary line.
+type Counts struct {
+	Revision int64                 `json:"revision"`
+	Total    int                   `json:"total"`
+	ByStatus map[domain.Status]int `json:"byStatus"`
+	// KeptBytes is measured disk use of the copies kept so far.
+	KeptBytes int64 `json:"keptBytes"`
+	// RemainingBytes estimates what's still to download (not counting held repos).
+	RemainingBytes int64 `json:"remainingBytes"`
+	// CurrentOnly counts repos kept or to be kept as current version only.
+	CurrentOnly int `json:"currentOnly"`
+	// CurrentOnlySavedBytes estimates the space current version only saves.
+	CurrentOnlySavedBytes int64 `json:"currentOnlySavedBytes"`
+}
+
+// Counts returns the summary figures.
+func (db *DB) Counts(ctx context.Context, now time.Time) (Counts, error) {
+	a := &args{}
+	status := strings.Replace(statusSQL, "?", a.add(cantUpdateCutoff(now)), 1)
+	c := Counts{ByStatus: map[domain.Status]int{}}
+	for _, s := range domain.AllStatuses {
+		c.ByStatus[s] = 0
+	}
+	tx, err := db.r.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return c, err
+	}
+	defer tx.Rollback()
+	if err := tx.QueryRowContext(ctx, `SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'revision'`).Scan(&c.Revision); err != nil {
+		return c, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT `+status+` AS s, COUNT(*) FROM repos r WHERE r.removed_at IS NULL GROUP BY s`, a.list...)
+	if err != nil {
+		return c, err
+	}
+	for rows.Next() {
+		var s domain.Status
+		var n int
+		if err := rows.Scan(&s, &n); err != nil {
+			rows.Close()
+			return c, err
+		}
+		c.ByStatus[s] = n
+		c.Total += n
+	}
+	rows.Close()
+	saved := fmt.Sprintf(`CAST(r.upstream_size_kb * 1024 * %g AS INTEGER)`, domain.FullDiskFactor-domain.CurrentDiskFactor)
+	err = tx.QueryRowContext(ctx, `
+		SELECT
+			COALESCE(SUM(CASE WHEN r.last_updated_at IS NOT NULL THEN r.disk_bytes ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN r.last_updated_at IS NULL AND r.upstream = 'present'
+				AND NOT (r.hold <> '' AND (r.hold NOT IN ('size', 'runaway') OR r.allowed = '')) THEN `+sizeExpr+` ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN r.history = 'current' AND r.hold = '' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN r.history = 'current' AND r.hold = '' THEN `+saved+` ELSE 0 END), 0)
+		FROM repos r WHERE r.removed_at IS NULL`).Scan(&c.KeptBytes, &c.RemainingBytes, &c.CurrentOnly, &c.CurrentOnlySavedBytes)
+	return c, err
+}

@@ -34,8 +34,9 @@ func init() {
 // each method forwards to core/vault and turns a *domain.Problem into the
 // error the frontend receives as the rejection's cause.
 type VaultService struct {
-	app *application.App
-	svc *vault.Service
+	app  *application.App
+	svc  *vault.Service
+	test *selfTest // the development self-test; nil otherwise
 }
 
 // ServiceStartup creates the core service and forwards its events.
@@ -54,8 +55,9 @@ func (s *VaultService) ServiceStartup(ctx context.Context, _ application.Service
 		GitHub:  gh,
 		NewGit:  func(vaultPath string) (vault.Git, error) { return newGit(dataDir, vaultPath, ov) },
 		NewDisk: func(vaultPath string) vault.Disk { return newDisk(vaultPath, ov) },
-		Opener:  systemOpener{},
+		Opener:  s.test.opener(systemOpener{}),
 	})
+	s.test.watch(s.svc)
 	s.svc.Subscribe(func(e vault.Event) {
 		switch {
 		case e.Change != nil:
@@ -90,6 +92,9 @@ func fail(p *domain.Problem) error {
 // LookupProfile finds a GitHub user and starts estimating their space.
 func (s *VaultService) LookupProfile(ctx context.Context, input string) (domain.Profile, error) {
 	p, prob := s.svc.LookupProfile(ctx, input)
+	if prob == nil {
+		s.test.note("profile")
+	}
 	return p, fail(prob)
 }
 
@@ -101,6 +106,9 @@ func (s *VaultService) Estimate(login string) (vault.Estimate, error) {
 
 // DefaultFolder is where a new vault goes unless the user chooses another.
 func (s *VaultService) DefaultFolder() string {
+	if f := s.test.folder(); f != "" {
+		return f
+	}
 	d, err := platform.DefaultVaultDir()
 	if err != nil {
 		return ""
@@ -144,6 +152,7 @@ func (s *VaultService) ChooseFolder(current string) (string, error) {
 
 // CreateVault creates a vault keeping login's stars and starts downloading.
 func (s *VaultService) CreateVault(ctx context.Context, path, login string) (vault.VaultInfo, error) {
+	s.test.note("start")
 	v, prob := s.svc.CreateVault(ctx, path, login)
 	return v, fail(prob)
 }
@@ -209,6 +218,7 @@ func (s *VaultService) OpenOnGitHub(ctx context.Context, id int64) error {
 // problem in the interface can be diagnosed like one in the core.
 func (s *VaultService) ReportError(message string) {
 	log.Printf("window error: %s", domain.CleanDetail(message))
+	s.test.windowError(message)
 }
 
 // systemOpener adapts core/platform to the vault's Opener interface.

@@ -48,6 +48,7 @@ func main() {
 		MinHeight: 480,
 		URL:       "/",
 	})
+	startSelfTest(app, win, vs)
 
 	if err := app.Run(); err != nil {
 		log.Fatal(err)

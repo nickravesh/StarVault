@@ -25,6 +25,13 @@ jobs:
       matrix:
         os: [macos-latest, windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      EXE: ${{ startsWith(matrix.os, 'windows') && '.exe' || '' }}
+      # Linux runners have no display: run windows under Xvfb with a D-Bus
+      # session, and let WebKitGTK render in software.
+      GUI: ${{ startsWith(matrix.os, 'ubuntu') && 'xvfb-run -a dbus-run-session --' || '' }}
+      LIBGL_ALWAYS_SOFTWARE: 1
+      WEBKIT_DISABLE_DMABUF_RENDERER: 1
     steps:
       - uses: actions/checkout@v5
 
@@ -46,7 +53,10 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          cirun -- sudo apt-get install -y build-essential pkg-config libgtk-4-dev libwebkitgtk-6.0-dev
+          cirun -- sudo apt-get install -y build-essential pkg-config libgtk-4-dev libwebkitgtk-6.0-dev xvfb dbus
+          # WebKitGTK sandboxes its web process with user namespaces, which
+          # Ubuntu 24.04 restricts by default.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
       - name: Install the Wails CLI
         run: cirun -- go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
@@ -78,3 +88,34 @@ jobs:
 
       - name: Build the app
         run: cirun -- wails3 build
+
+      # ADR-002's integration checklist, run without anyone at the keyboard.
+      - name: Wails checklist
+        timeout-minutes: 5
+        run: |
+          go build -o "bin/wailscheck$EXE" ./tools/wailscheck
+          cirun -- $GUI "bin/wailscheck$EXE" -out "$RUNNER_TEMP/wailscheck.json" -summary "$RUNNER_TEMP/wailscheck.md"
+
+      - name: Report the checklist
+        if: always()
+        run: cirun notice "Wails checklist on ${{ runner.os }}" "$RUNNER_TEMP/wailscheck.md"
+
+      # The first minute in the real window, against the fake GitHub: type a
+      # username, press Start, wait for a Safe repo, press Return (E1's
+      # machine part). A development build, which has the self-test.
+      - name: First minute, end to end
+        timeout-minutes: 8
+        run: |
+          go build -o "bin/fakegithub$EXE" ./tools/fakegithub
+          go build -o "bin/starvault-dev$EXE" .
+          "bin/fakegithub$EXE" -root "$RUNNER_TEMP/fixtures" > "$RUNNER_TEMP/fake.log" 2>&1 &
+          for i in $(seq 1 180); do grep -q STARVAULT_GIT_BASE "$RUNNER_TEMP/fake.log" && break; sleep 1; done
+          cat "$RUNNER_TEMP/fake.log"
+          export $(grep '^STARVAULT_' "$RUNNER_TEMP/fake.log" | xargs)
+          export STARVAULT_DATA_DIR="$RUNNER_TEMP/sv-data" STARVAULT_DISK_MARGIN=1GB
+          export STARVAULT_SELFTEST="$RUNNER_TEMP/selftest.json" STARVAULT_SELFTEST_VAULT="$RUNNER_TEMP/sv-vault"
+          cirun -- $GUI "bin/starvault-dev$EXE"
+
+      - name: Report the first minute
+        if: always()
+        run: cirun notice "First minute on ${{ runner.os }}" "$RUNNER_TEMP/selftest.md"

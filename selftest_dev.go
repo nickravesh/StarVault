@@ -1,0 +1,254 @@
+//go:build !production
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"os"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
+
+	"starvault/core/domain"
+	"starvault/core/platform"
+	"starvault/core/vault"
+)
+
+// selfTest runs the first minute end to end in the real window, the way a
+// person would: type a username, press Start, wait for the first Safe repo,
+// press Return. It times each step and writes the results, then quits.
+// CI runs it on every OS against tools/fakegithub. Development builds only.
+//
+//	STARVAULT_SELFTEST=<results.json>  turns it on
+//	STARVAULT_SELFTEST_VAULT=<folder>  the vault folder to create (required)
+//	STARVAULT_SELFTEST_LOGIN=<login>   the username to type (default maya-dev)
+//	STARVAULT_DATA_DIR=<folder>        required, so real data is never touched
+type selfTest struct {
+	out, vaultDir, login string
+	app                  *application.App
+	started              time.Time
+
+	mu       sync.Mutex
+	marks    map[string]int64 // step → ms since launch
+	opened   string
+	errors   []string
+	finished bool
+}
+
+// Budgets for the machine's part of the first minute (experiment E1 allows
+// 90 s for a person to open their first repo).
+const (
+	budgetFirstSafe = 15 * time.Second // Start → first Safe repo
+	budgetOpen      = 20 * time.Second // Start → opened in the editor
+	selfTestTimeout = 3 * time.Minute
+)
+
+func startSelfTest(app *application.App, win *application.WebviewWindow, vs *VaultService) {
+	out := os.Getenv("STARVAULT_SELFTEST")
+	if out == "" {
+		return
+	}
+	t := &selfTest{
+		out: out, vaultDir: os.Getenv("STARVAULT_SELFTEST_VAULT"), login: os.Getenv("STARVAULT_SELFTEST_LOGIN"),
+		app: app, started: time.Now(), marks: map[string]int64{},
+	}
+	if t.vaultDir == "" || os.Getenv("STARVAULT_DATA_DIR") == "" {
+		log.Fatal("self-test: set STARVAULT_SELFTEST_VAULT and STARVAULT_DATA_DIR, so it never touches real data")
+	}
+	if t.login == "" {
+		t.login = "maya-dev"
+	}
+	vs.test = t
+	log.Printf("self-test: vault %s, user %s, results %s", t.vaultDir, t.login, t.out)
+
+	driven := false
+	win.OnWindowEvent(events.Common.WindowRuntimeReady, func(*application.WindowEvent) {
+		t.note("page")
+		if !driven {
+			driven = true
+			login, _ := json.Marshal(t.login)
+			win.ExecJS(strings.ReplaceAll(selfTestDriver, "__LOGIN__", string(login)))
+		}
+	})
+	time.AfterFunc(selfTestTimeout, func() { t.finish(fmt.Sprintf("gave up after %s", selfTestTimeout)) })
+}
+
+// selfTestDriver acts on the page the way a person would. A thrown error
+// reaches ReportError through the page's error handlers.
+const selfTestDriver = `(async () => {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const until = async (what, fn, ms = 90000) => {
+    const t0 = Date.now();
+    for (;;) {
+      const v = fn();
+      if (v) return v;
+      if (Date.now() - t0 > ms) throw new Error("self-test: no " + what + " after " + ms / 1000 + " s");
+      await sleep(50);
+    }
+  };
+  const field = await until("username field", () => document.getElementById("login"));
+  field.focus();
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(field, __LOGIN__);
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+  const start = await until("enabled Start button", () =>
+    [...document.querySelectorAll("button[type=submit]")].find((b) => /Start keeping/.test(b.textContent) && !b.disabled));
+  start.click();
+  await until("selected Safe repo", () =>
+    [...document.querySelectorAll('[role=option][aria-selected=true]')].find((o) => /, Safe(,|$)/.test(o.getAttribute("aria-label") || "")));
+  document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+})();`
+
+// note records the first time a step happens.
+func (t *selfTest) note(step string) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if _, ok := t.marks[step]; !ok {
+		t.marks[step] = time.Since(t.started).Milliseconds()
+		log.Printf("self-test: %s at %d ms", step, t.marks[step])
+	}
+}
+
+func (t *selfTest) windowError(msg string) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	t.errors = append(t.errors, msg)
+	t.mu.Unlock()
+	t.finish("the window reported an error")
+}
+
+// folder is the vault folder the welcome screen offers.
+func (t *selfTest) folder() string {
+	if t == nil {
+		return ""
+	}
+	return t.vaultDir
+}
+
+// opener records Open instead of launching an editor on the test machine.
+func (t *selfTest) opener(o vault.Opener) vault.Opener {
+	if t == nil {
+		return o
+	}
+	return testOpener{t: t, Opener: o}
+}
+
+type testOpener struct {
+	t *selfTest
+	vault.Opener
+}
+
+func (o testOpener) Openers() []platform.Opener {
+	return []platform.Opener{{ID: "selftest", Name: "the self-test"}}
+}
+
+func (o testOpener) Open(_, dir string) error {
+	o.t.mu.Lock()
+	o.t.opened = dir
+	o.t.mu.Unlock()
+	o.t.note("opened")
+	go o.t.finish("")
+	return nil
+}
+
+func (o testOpener) Reveal(string) error { return nil }
+
+// watch notes when the first repo turns Safe.
+func (t *selfTest) watch(svc *vault.Service) {
+	if t == nil {
+		return
+	}
+	svc.Subscribe(func(e vault.Event) {
+		if e.Change == nil {
+			return
+		}
+		go func() {
+			s, prob := svc.Summary(context.Background())
+			if prob == nil && s.Counts.ByStatus[domain.StatusSafe] > 0 {
+				t.note("firstSafe")
+			}
+		}()
+	})
+}
+
+// finish writes the results once and quits; failure is set when it gave up.
+func (t *selfTest) finish(failure string) {
+	t.mu.Lock()
+	if t.finished {
+		t.mu.Unlock()
+		return
+	}
+	t.finished = true
+	m := t.marks
+	since := func(a, b string) (time.Duration, bool) {
+		x, ok1 := m[a]
+		y, ok2 := m[b]
+		return time.Duration(y-x) * time.Millisecond, ok1 && ok2
+	}
+	type check struct {
+		Name   string `json:"name"`
+		Pass   bool   `json:"pass"`
+		Detail string `json:"detail"`
+	}
+	var checks []check
+	add := func(name string, pass bool, detail string) { checks = append(checks, check{name, pass, detail}) }
+	add("opened a repo", t.opened != "", firstNonEmpty(failure, t.opened))
+	add("no window errors", len(t.errors) == 0, firstNonEmpty(strings.Join(t.errors, " | "), "none"))
+	if d, ok := since("start", "firstSafe"); ok {
+		add("Start → first Safe repo", d <= budgetFirstSafe, fmt.Sprintf("%.1f s (budget %s)", d.Seconds(), budgetFirstSafe))
+	} else {
+		add("Start → first Safe repo", false, "didn't happen")
+	}
+	if d, ok := since("start", "opened"); ok {
+		add("Start → opened", d <= budgetOpen, fmt.Sprintf("%.1f s (budget %s)", d.Seconds(), budgetOpen))
+	}
+	failed := false
+	var b strings.Builder
+	fmt.Fprintf(&b, "First minute on %s/%s, as the user %s\n", runtime.GOOS, runtime.GOARCH, t.login)
+	for _, c := range checks {
+		mark := "PASS"
+		if !c.Pass {
+			mark, failed = "FAIL", true
+		}
+		fmt.Fprintf(&b, "%s  %s: %s\n", mark, c.Name, c.Detail)
+	}
+	fmt.Fprintf(&b, "ms since launch: page %d, profile shown %d, Start pressed %d, first Safe %d, opened %d\n",
+		m["page"], m["profile"], m["start"], m["firstSafe"], m["opened"])
+	res, _ := json.MarshalIndent(map[string]any{
+		"os": runtime.GOOS + "/" + runtime.GOARCH, "login": t.login, "marksMs": m,
+		"opened": t.opened, "windowErrors": t.errors, "checks": checks, "failed": failed,
+	}, "", "  ")
+	t.mu.Unlock()
+
+	fmt.Print(b.String())
+	if err := os.WriteFile(t.out, res, 0o644); err != nil {
+		log.Printf("self-test: %v", err)
+		failed = true
+	}
+	_ = os.WriteFile(strings.TrimSuffix(t.out, ".json")+".md", []byte(b.String()), 0o644)
+	// Wails may end the process as it quits, so a failure exits here.
+	if failed {
+		os.Exit(1)
+	}
+	t.app.Quit()
+}
+
+func firstNonEmpty(s ...string) string {
+	for _, v := range s {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}

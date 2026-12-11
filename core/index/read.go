@@ -234,6 +234,7 @@ type RepoDetail struct {
 	ProblemSince    time.Time `json:"problemSince,omitzero"`
 	ProblemSentence string    `json:"problemSentence"`
 	ProblemDetail   string    `json:"problemDetail"`
+	NextAttemptAt   time.Time `json:"nextAttemptAt,omitzero"`
 	FirstSeenAt     time.Time `json:"firstSeenAt"`
 	// Sources says where the repo comes from, e.g. "stars:maya-dev" or "added".
 	Sources []string `json:"sources"`
@@ -248,19 +249,19 @@ func (db *DB) Repo(ctx context.Context, id int64, now time.Time) (RepoDetail, er
 	status := strings.Replace(statusSQL, "?", a.add(cantUpdateCutoff(now)), 1)
 	idArg := a.add(id)
 	var d RepoDetail
-	var updated, starred, pushed, checked, since, first sql.NullString
+	var updated, starred, pushed, checked, since, first, next sql.NullString
 	var folder sql.NullString
 	var topics string
 	err := db.r.QueryRowContext(ctx, `
 		SELECT r.id, r.full_name, r.description, r.language, `+status+`, r.history, r.hold,
 			`+sizeExpr+`, r.disk_bytes = 0, r.last_updated_at, `+starredSQL+`, r.upstream_pushed_at, r.stars, r.archived, r.problem_code,
 			r.github_id, r.topics_json, r.default_branch, r.folder, r.fork, r.upstream_size_kb, r.upstream,
-			r.last_checked_at, r.problem_since, r.problem_sentence, r.problem_detail, r.first_seen_at
+			r.last_checked_at, r.problem_since, r.problem_sentence, r.problem_detail, r.first_seen_at, r.next_attempt_at
 		FROM repos r WHERE r.id = `+idArg, a.list...).Scan(
 		&d.ID, &d.FullName, &d.Description, &d.Language, &d.Status, &d.History, &d.Hold,
 		&d.SizeBytes, &d.SizeIsEstimate, &updated, &starred, &pushed, &d.Stars, &d.Archived, &d.ProblemCode,
 		&d.GitHubID, &topics, &d.DefaultBranch, &folder, &d.Fork, &d.UpstreamSizeKB, &d.Upstream,
-		&checked, &since, &d.ProblemSentence, &d.ProblemDetail, &first)
+		&checked, &since, &d.ProblemSentence, &d.ProblemDetail, &first, &next)
 	if errors.Is(err, sql.ErrNoRows) {
 		return d, ErrNotFound
 	}
@@ -269,6 +270,7 @@ func (db *DB) Repo(ctx context.Context, id int64, now time.Time) (RepoDetail, er
 	}
 	d.UpdatedAt, d.StarredAt, d.PushedAt = parseTS(updated), parseTS(starred), parseTS(pushed)
 	d.LastCheckedAt, d.ProblemSince, d.FirstSeenAt = parseTS(checked), parseTS(since), parseTS(first)
+	d.NextAttemptAt = parseTS(next)
 	d.Folder = folder.String
 	d.Topics = []string{}
 	_ = json.Unmarshal([]byte(topics), &d.Topics)

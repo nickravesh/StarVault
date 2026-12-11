@@ -312,6 +312,9 @@ func TestDownloadLifecycle(t *testing.T) {
 	if d.Status != domain.StatusCantUpdate || !d.ProblemSince.Equal(now) {
 		t.Errorf("can't update after 24 h, keeping the first failure time: %s since %v", d.Status, d.ProblemSince)
 	}
+	if !d.NextAttemptAt.Equal(now.Add(26 * time.Hour)) {
+		t.Errorf("next attempt %v", d.NextAttemptAt)
+	}
 
 	// disk holds are released together
 	db.SetHold(ctx, small.RepoID, domain.HoldDisk)

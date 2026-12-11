@@ -14,8 +14,8 @@ import (
 
 	"starvault/core/diskguard"
 	"starvault/core/domain"
-	"starvault/core/github"
 	"starvault/core/gitengine"
+	"starvault/core/github"
 	"starvault/core/index"
 	"starvault/core/platform"
 	"starvault/core/testsupport"
@@ -124,13 +124,10 @@ func TestFirstMinute(t *testing.T) {
 	w := newWorld(t, 30, map[int]int64{3: 2 << 20, 5: 20 << 20}) // #3: 2 GB → current only; #5: 20 GB → held
 	s := w.service(t)
 
-	var mu sync.Mutex
-	var finished []int64
+	var events atomic.Int64
 	s.Subscribe(func(e Event) {
 		if e.Change != nil {
-			mu.Lock()
-			finished = append(finished, e.Change.RepoIDs...)
-			mu.Unlock()
+			events.Add(1)
 		}
 	})
 
@@ -200,12 +197,8 @@ func TestFirstMinute(t *testing.T) {
 		t.Errorf("staging should be empty, has %d entries", len(entries))
 	}
 
-	// Smallest first: the first finished repo is the smallest (repo29: 10 KB).
-	mu.Lock()
-	first := finished
-	mu.Unlock()
-	if len(first) == 0 {
-		t.Fatal("no change events")
+	if events.Load() == 0 {
+		t.Error("subscribers should receive change events")
 	}
 
 	// Open in editor and reveal.

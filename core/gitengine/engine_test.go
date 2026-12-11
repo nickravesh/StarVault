@@ -203,13 +203,15 @@ func TestHardeningOverridesRepoConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A hostile .git/config tries to run a command through fsmonitor and a hook.
+	// Forward slashes: a Windows path's backslashes are escapes to git config.
 	marker := filepath.Join(t.TempDir(), "pwned")
-	cfg := "[core]\n\tfsmonitor = touch " + marker + "\n\tpager = touch " + marker + "\n"
+	touch := `"touch ` + filepath.ToSlash(marker) + `"`
+	cfg := "[core]\n\tfsmonitor = " + touch + "\n\tpager = " + touch + "\n"
 	f, _ := os.OpenFile(filepath.Join(dir, ".git", "config"), os.O_APPEND|os.O_WRONLY, 0)
 	f.WriteString(cfg)
 	f.Close()
 	os.MkdirAll(filepath.Join(dir, ".git", "hooks"), 0o755)
-	os.WriteFile(filepath.Join(dir, ".git", "hooks", "post-checkout"), []byte("#!/bin/sh\ntouch "+marker+"\n"), 0o755)
+	os.WriteFile(filepath.Join(dir, ".git", "hooks", "post-checkout"), []byte("#!/bin/sh\ntouch '"+filepath.ToSlash(marker)+"'\n"), 0o755)
 	if _, err := e.run(context.Background(), dir, "status", "--porcelain"); err != nil {
 		t.Fatal(err)
 	}

@@ -29,7 +29,7 @@ func TestOpenRefusesRelativeAndUnknown(t *testing.T) {
 	if err := Open("system", "relative/path"); err == nil {
 		t.Error("relative paths must be refused")
 	}
-	if err := Open("rm -rf", "/tmp"); err != ErrUnknownOpener {
+	if err := Open("rm -rf", t.TempDir()); err != ErrUnknownOpener {
 		t.Errorf("unknown opener: %v", err)
 	}
 	if err := Reveal("x"); err == nil {

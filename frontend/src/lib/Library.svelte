@@ -1,0 +1,363 @@
+<script lang="ts">
+  // The library (spec §2): Find, sidebar, list, detail pane, summary line.
+  import { onMount, tick } from "svelte";
+  import { SvelteMap } from "svelte/reactivity";
+  import { Input } from "$lib/components/ui/input";
+  import { Button } from "$lib/components/ui/button";
+  import SearchIcon from "@lucide/svelte/icons/search";
+  import RepoList from "./RepoList.svelte";
+  import RepoDetail from "./RepoDetail.svelte";
+  import { VS, asProblem, onChange, onProgress } from "./api";
+  import { ATTENTION, STATUS } from "./status";
+  import { summaryLine, type Sample } from "./summary";
+  import { bytes, count, plural } from "./format";
+  import { hasMod, keys } from "./platform";
+  import { Status } from "$bindings/starvault/core/domain/models";
+  import type { Problem } from "$bindings/starvault/core/domain/models";
+  import { Sort } from "$bindings/starvault/core/index/models";
+  import type { Progress, RepoView, Summary, VaultInfo } from "$bindings/starvault/core/vault/models";
+  import type { Opener } from "$bindings/starvault/core/platform/models";
+
+  let { vault, firstRun }: { vault: VaultInfo; firstRun: boolean } = $props();
+
+  let summary = $state<Summary | null>(null);
+  let revision = $state(0);
+  let filter = $state("");
+  let find = $state("");
+  let sort = $state<Sort>(Sort.SortStarred);
+  let total = $state(0);
+  let notes = $state<string[]>([]);
+  let selectedId = $state<number | null>(null);
+  let selected = $state<RepoView | null>(null);
+  let actionProblem = $state<Problem | null>(null);
+  let openers = $state<Opener[]>([]);
+  let hintFor = $state<number | null>(null);
+  let hintDone = false;
+  let samples: Sample[] = [];
+  let bannerSeen = $state(0);
+  const progress = new SvelteMap<number, Progress>();
+
+  let list = $state<RepoList | null>(null);
+  let findInput = $state<HTMLInputElement | null>(null);
+
+  let query = $derived([filter, find.trim()].filter(Boolean).join(" "));
+  let editor = $derived(openers[0]);
+  let fileManager = $derived(openers.find((o) => o.id === "system")?.name ?? "Finder");
+  let line = $derived(summary ? summaryLine(summary, samples) : { text: "" });
+  let listing = $derived(summary?.listings.find((l) => !l.done));
+  let bannerKey = $derived(`starvault.currentOnlySeen.${vault.id}`);
+
+  onMount(() => {
+    VS.Openers().then((o) => (openers = o));
+    bannerSeen = Number(localStorage.getItem(bannerKey) ?? 0);
+    refresh();
+    const offChange = onChange((c) => {
+      refresh();
+      if (selectedId !== null && (c.repoIds.length === 0 || c.repoIds.includes(selectedId))) loadSelected();
+    });
+    const offProgress = onProgress((p) => progress.set(p.repoId, p));
+    return () => {
+      offChange();
+      offProgress();
+    };
+  });
+
+  async function refresh() {
+    try {
+      const s = await VS.Summary();
+      summary = s;
+      revision = s.revision;
+      const now = Date.now();
+      samples = [...samples.filter((x) => now - x.t < 60_000), { t: now, kept: s.counts.keptBytes }];
+      for (const id of [...progress.keys()]) if (!s.active.includes(id)) progress.delete(id);
+      if (firstRun && !hintDone && (s.counts.byStatus[Status.StatusSafe] ?? 0) > 0) showHint();
+    } catch {
+      // The next change event tries again.
+    }
+  }
+
+  // On first run, the first safe repo is selected with a hint (spec §3.1).
+  async function showHint() {
+    if (hintDone || selectedId !== null) {
+      hintDone = true;
+      return;
+    }
+    hintDone = true;
+    const visible = list?.firstLoaded((r) => r.status === Status.StatusSafe);
+    if (visible) {
+      select(visible.id);
+      list?.scrollToIndex(visible.index);
+      hintFor = visible.id;
+      return;
+    }
+    try {
+      const page = await VS.ListRepos({ query: "is:safe", sort: Sort.SortStarred, offset: 0, limit: 1 });
+      if (page.rows[0] && selectedId === null) {
+        select(page.rows[0].id);
+        hintFor = page.rows[0].id;
+      }
+    } catch {
+      // No hint, then.
+    }
+  }
+
+  function select(id: number) {
+    if (id === selectedId) return;
+    selectedId = id;
+    actionProblem = null;
+    loadSelected();
+  }
+
+  async function loadSelected() {
+    const id = selectedId;
+    if (id === null) return;
+    try {
+      const r = await VS.Repo(id);
+      if (id === selectedId) selected = r;
+    } catch {
+      if (id === selectedId) selected = null;
+    }
+  }
+
+  async function act(fn: () => Promise<void>) {
+    actionProblem = null;
+    try {
+      await fn();
+    } catch (e) {
+      actionProblem = asProblem(e);
+    }
+  }
+
+  function open() {
+    if (!selected || !editor || !selected.path) return;
+    const id = selected.id;
+    if (hintFor === id) hintFor = null;
+    act(() => VS.Open(id, editor.id));
+  }
+
+  function reveal() {
+    if (!selected || !selected.path) return;
+    const id = selected.id;
+    act(() => VS.Reveal(id));
+  }
+
+  function github() {
+    if (!selected) return;
+    const id = selected.id;
+    act(() => VS.OpenOnGitHub(id));
+  }
+
+  function setFilter(f: string) {
+    filter = f;
+    list?.focus();
+  }
+
+  function onkeydown(e: KeyboardEvent) {
+    const target = e.target as HTMLElement | null;
+    const inFind = target === findInput;
+    const inOtherField = !inFind && !!target?.closest("input, textarea, select, [contenteditable]");
+    const onButton = !!target?.closest("button, a, summary");
+
+    if (hasMod(e) && !e.altKey && e.key.toLowerCase() === "f") {
+      e.preventDefault();
+      findInput?.focus();
+      findInput?.select();
+      return;
+    }
+    if (hasMod(e) && e.altKey && e.code === "KeyR") {
+      e.preventDefault();
+      reveal();
+      return;
+    }
+    if (inOtherField) return;
+    switch (e.key) {
+      case "ArrowDown":
+      case "ArrowUp":
+        if (onButton && !inFind) return;
+        e.preventDefault();
+        list?.move(e.key === "ArrowDown" ? 1 : -1);
+        return;
+      case "PageDown":
+      case "PageUp":
+        if (inFind) return;
+        e.preventDefault();
+        list?.move((e.key === "PageDown" ? 1 : -1) * (list?.pageRows() ?? 10));
+        return;
+      case "Home":
+      case "End":
+        if (inFind || onButton) return;
+        e.preventDefault();
+        list?.moveTo(e.key === "Home" ? 0 : Number.MAX_SAFE_INTEGER);
+        return;
+      case "Enter":
+        if (onButton) return;
+        e.preventDefault();
+        open();
+        return;
+      case "Escape":
+        if (inFind) {
+          e.preventDefault();
+          if (find) find = "";
+          else list?.focus();
+        }
+        return;
+    }
+    // Type-to-find: a printable key while the list has focus starts a Find.
+    if (!inFind && !onButton && e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey && e.key !== " ") {
+      e.preventDefault();
+      find += e.key;
+      tick().then(() => findInput?.focus());
+    }
+  }
+
+  let counts = $derived(summary?.counts);
+  let attention = $derived(ATTENTION.filter((s) => (counts?.byStatus[s] ?? 0) > 0));
+  let showBanner = $derived(!!counts && counts.currentOnly > bannerSeen);
+
+  function dismissBanner() {
+    if (!counts) return;
+    bannerSeen = counts.currentOnly;
+    localStorage.setItem(bannerKey, String(bannerSeen));
+  }
+
+  let emptyText = $derived.by(() => {
+    if (total > 0 || !summary) return "";
+    if (find.trim() || filter) return `No repos match “${query}”.`;
+    if (listing) return "Finding your stars…";
+    const src = vault.sources[0];
+    return src ? `@${src.login} hasn't starred anything yet.` : "No repos yet.";
+  });
+</script>
+
+<svelte:window {onkeydown} />
+
+<div class="grid h-full grid-rows-[auto_auto_1fr_auto]">
+  <header class="flex items-center gap-3 border-b px-3 py-2">
+    <div class="text-muted-foreground w-[188px] truncate font-medium" title={vault.path}>{vault.name}</div>
+    <div class="relative mx-auto w-full max-w-[440px]">
+      <SearchIcon class="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2" aria-hidden="true" />
+      <Input
+        bind:ref={findInput}
+        bind:value={find}
+        type="search"
+        placeholder="Find in vault"
+        aria-label="Find in vault"
+        title="{keys.mod}F"
+        autocomplete="off"
+        spellcheck={false}
+        class="h-7 pl-8 text-[13px] md:text-[13px]"
+      />
+    </div>
+    <div class="w-[188px]"></div>
+  </header>
+
+  <div>
+    {#if showBanner && counts}
+      <div class="bg-banner flex items-center gap-3 border-b px-4 py-2">
+        <p class="m-0 flex-1">
+          {plural(counts.currentOnly, "large repo is", "large repos are")} kept as current version only (today's files, without
+          past commits), to save about {bytes(counts.currentOnlySavedBytes)}. They're kept if deleted from GitHub, but not if
+          their history is rewritten.
+        </p>
+        <Button size="sm" variant="ghost" onclick={() => setFilter("is:current-only")}>See which</Button>
+        <Button size="sm" variant="ghost" onclick={dismissBanner}>OK</Button>
+      </div>
+    {/if}
+    {#if notes.length}
+      <p class="text-muted-foreground m-0 border-b px-4 py-1.5">{notes.join(" ")}</p>
+    {/if}
+  </div>
+
+  <div class="grid min-h-0 grid-cols-[200px_minmax(0,1fr)_320px]">
+    <nav class="bg-sidebar overflow-y-auto border-r px-2 py-2" aria-label="Library">
+      <h3 class="text-muted-foreground m-0 mx-2 mt-1 mb-1 text-[11px] font-medium tracking-wide uppercase">Library</h3>
+      <button type="button" class="side {filter === '' ? 'bg-selection' : ''}" aria-current={filter === ""} onclick={() => setFilter("")}>
+        <span>All repos</span><span class="text-muted-foreground">{count(counts?.total ?? 0)}</span>
+      </button>
+      {#each attention as s (s)}
+        {@const st = STATUS[s]}
+        <button
+          type="button"
+          class="side {filter === st.filter ? 'bg-selection' : ''}"
+          aria-current={filter === st.filter}
+          onclick={() => setFilter(st.filter)}
+        >
+          <span><span class={st.cls} aria-hidden="true">{st.glyph}</span> {st.word}</span>
+          <span class="text-muted-foreground">{count(counts?.byStatus[s] ?? 0)}</span>
+        </button>
+      {/each}
+      {#if vault.sources.length}
+        <h3 class="text-muted-foreground m-0 mx-2 mt-4 mb-1 text-[11px] font-medium tracking-wide uppercase">Stars from</h3>
+        {#each vault.sources as src (src.id)}
+          {@const f = `from:@${src.login}`}
+          <button type="button" class="side {filter === f ? 'bg-selection' : ''}" aria-current={filter === f} onclick={() => setFilter(f)}>
+            <span class="truncate">@{src.login}</span>
+            {#if vault.sources.length === 1}<span class="text-muted-foreground">{count(counts?.total ?? 0)}</span>{/if}
+          </button>
+        {/each}
+      {/if}
+    </nav>
+
+    <section class="relative min-h-0" aria-label="Repos">
+      <RepoList
+        bind:this={list}
+        {query}
+        {sort}
+        {revision}
+        {selectedId}
+        {progress}
+        onselect={select}
+        onopen={open}
+        onsort={(s) => (sort = s)}
+        onpage={(t, n) => {
+          total = t;
+          notes = n;
+        }}
+      />
+      {#if emptyText}
+        <div class="text-muted-foreground pointer-events-none absolute inset-x-0 top-16 px-8 text-center">{emptyText}</div>
+      {/if}
+    </section>
+
+    <aside class="bg-pane min-h-0 overflow-y-auto border-l" aria-label="Details">
+      {#if selected}
+        <RepoDetail
+          repo={selected}
+          progress={progress.get(selected.id)}
+          {editor}
+          {fileManager}
+          hint={hintFor === selected.id}
+          problem={actionProblem}
+          onopen={open}
+          onreveal={reveal}
+          ongithub={github}
+        />
+      {:else}
+        <p class="text-muted-foreground m-0 p-4">Select a repo to see it here.</p>
+      {/if}
+    </aside>
+  </div>
+
+  <footer class="bg-sidebar text-muted-foreground flex items-center gap-2 border-t px-4 py-1.5" aria-live="polite">
+    <span class="truncate">{line.text}</span>
+    {#if line.action}
+      {@const a = line.action}
+      <button type="button" class="text-link hover:underline" onclick={() => setFilter(a.filter)}>{a.label}</button>
+    {/if}
+  </footer>
+</div>
+
+<style>
+  .side {
+    display: flex;
+    width: 100%;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 8px;
+    border-radius: 6px;
+    text-align: left;
+  }
+  .side:hover:not(.bg-selection) {
+    background: var(--accent);
+  }
+</style>

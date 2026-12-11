@@ -7,10 +7,10 @@
 | Tool | Version | Why |
 |---|---|---|
 | Go | 1.26 (`go.mod:3`) | Everything outside `frontend/` |
-| Node.js and npm | 24 in CI (`.github/workflows/ci.yml:31`) | The Svelte window |
-| Wails 3 CLI | v3.1.0, the same as the library (`go.mod:6`, `ci.yml:42`) | `wails3 dev`, `wails3 build`, the bindings |
+| Node.js and npm | 24 in CI (`.github/workflows/ci.yml:44`) | The Svelte window |
+| Wails 3 CLI | v3.1.0, the same as the library (`go.mod:6`, `ci.yml:62`) | `wails3 dev`, `wails3 build`, the bindings |
 | git | 2.40 or newer on your `PATH` (`core/gitengine/engine.go:27`) | Development builds download with it, and the tests build their fixture repos with it (`core/testsupport/gitfixtures.go`) |
-| Linux only | `build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev` (`ci.yml:39`) | The webview |
+| Linux only | `build-essential pkg-config libgtk-4-dev libwebkitgtk-6.0-dev` (`ci.yml:56`) | The webview. Wails 3.1 builds against GTK 4 and WebKitGTK 6.0 unless you build with `-tags gtk3`. CI also installs `xvfb dbus` to open windows without a display. |
 
 SQLite is `modernc.org/sqlite`, which is pure Go, so the core needs no C compiler. The Wails window does use cgo on macOS and Linux, so you need the platform's C toolchain (**Inferred**: CI's stock runners have one).
 
@@ -85,7 +85,7 @@ To see the disk margin pause, add `STARVAULT_DISK_MARGIN` with more than your fr
 wails3 build
 ```
 
-This builds with `-tags production` (`build/darwin/Taskfile.yml:50`, `build/linux/Taskfile.yml:62`, `build/windows/Taskfile.yml:60`) into `bin/starvault` (`build/darwin/Taskfile.yml:51`). The `package` task makes the platform package (`Taskfile.yml:25`). **Not verified** locally; CI runs `wails3 build` on all three platforms (`ci.yml:69`).
+This builds with `-tags production` (`build/darwin/Taskfile.yml:50`, `build/linux/Taskfile.yml:62`, `build/windows/Taskfile.yml:60`) into `bin/starvault` (`build/darwin/Taskfile.yml:51`). The `package` task makes the platform package (`Taskfile.yml:25`). **Not verified** locally; CI runs `wails3 build` on all three platforms (`ci.yml:89`).
 
 A release build ignores the development overrides and never uses the git on your `PATH`. Phase 1 doesn't bundle a git yet, so a release build can't open a vault unless `STARVAULT_GIT` names a git binary ([gotchas.md](gotchas.md#release-builds-never-use-the-system-git)).
 
@@ -97,12 +97,17 @@ A release build ignores the development overrides and never uses the git on your
 | `go test ./core/... ./tools/...` | **Ran**: all 8 core packages ok, about 22 s | `gitengine` (9 s) and `vault` (21 s) are the slow ones. They build real git repos in temp folders. |
 | `go test -tags production ./core/gitengine/` | **Ran**: ok | Checks that release builds refuse the system git (`core/gitengine/prod_test.go:11`) |
 | `go test ./...`, `go vet ./...`, `go build .` | **Ran**: fail without a built frontend | `main.go:12:12: pattern all:frontend/dist: no matching files found`. The root package embeds `frontend/dist`, so build the frontend first. `task test` runs `go test ./...` (`Taskfile.yml:40`) and has the same need. |
-| `wails3 task common:generate:bindings` then `cd frontend && npm run check` | **Not run** here (needs `npm ci`) | `svelte-check --fail-on-warnings`, so a warning fails it. CI runs it (`ci.yml:48`, `ci.yml:51`). |
-| `cd frontend && npm run build` | **Not run** here | Writes `frontend/dist/`, which the Go binary embeds. CI runs it (`ci.yml:55`). |
+| `wails3 task common:generate:bindings` then `cd frontend && npm run check` | **Not run** here (needs `npm ci`) | `svelte-check --fail-on-warnings`, so a warning fails it. CI runs it (`ci.yml:68`, `ci.yml:71`). |
+| `cd frontend && npm run build` | **Not run** here | Writes `frontend/dist/`, which the Go binary embeds. CI runs it (`ci.yml:75`). |
 
 `wails3 generate bindings -clean=true -ts` (**Ran**) reported 1 service, 16 methods, 6 enums, 20 models and 2 events. The bindings go to `frontend/bindings/`, which is gitignored (`.gitignore:47`), so regenerate them after changing anything bound; don't commit them. They must be classes, not interfaces ([gotchas.md](gotchas.md#bindings-are-classes-not-interfaces)).
 
-CI runs on macOS, Windows and Ubuntu (`ci.yml:20`) in this order: install the Wails CLI, `npm ci`, generate bindings, `npm run check`, `npm run build`, `go vet ./...`, `go test ./...`, the production test, `wails3 build` (`ci.yml:41` to `ci.yml:69`).
+CI runs on macOS, Windows and Ubuntu (`ci.yml:26`) in this order: install the Wails CLI, `npm ci`, generate bindings, `npm run check`, `npm run build`, `go vet ./...`, `go test ./...`, the production test, `wails3 build` (`ci.yml:61` to `ci.yml:89`). Then it opens real windows (under Xvfb on Ubuntu) for two more runs:
+
+- **The Wails checklist** (`tools/wailscheck`, `ci.yml:93`): ADR-002's integration checks without anyone at the keyboard. It covers the page and bindings, single instance, hide on close, the tray, notifications, launch at login, a sandboxed frame, a drop handler, and a 10,000-row list and Find on the real index. It exits 1 if a required check fails. Run it here with `go run ./tools/wailscheck -out /tmp/wc.json`; outside CI it doesn't toggle launch at login or send a notification.
+- **The first minute, end to end** (`selftest_dev.go`, `ci.yml:106`): a development build of the app with `STARVAULT_SELFTEST` set ([configuration.md](configuration.md#development-only-overrides)). In the real window it types the username, presses Start, waits for the first Safe repo and presses Return, against the fake GitHub. It fails if Start → first Safe takes over 15 s or Start → opened over 20 s (`selftest_dev.go:48`). This is the machine's part of experiment E1.
+
+Every step runs through `tools/cirun`, which turns a failure into an annotation, one per failing test (`tools/cirun/main.go`). **Job logs need a signed-in GitHub user, even on a public repo; annotations don't.** Read a run's results without signing in through `https://api.github.com/repos/<owner>/<repo>/actions/runs/<run>/jobs` and then `…/check-runs/<job id>/annotations`. Both runs above also post their summary as a notice there.
 
 ## What the tests cover
 

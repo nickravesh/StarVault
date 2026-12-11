@@ -42,7 +42,7 @@ flowchart LR
 ```
 
 - **`core/` is the application.** It holds every rule and every side effect, and imports no Wails package (`go list -deps ./core/...` lists no `wailsapp` module; **Ran**). The tray and a CLI are meant to sit on the same `vault.Service` later (`core/vault/service.go:1`).
-- **The shell only wires and forwards.** `main.go` creates the Wails application with one service and one window (`main.go:16`, `main.go:43`). `VaultService` builds the core in `ServiceStartup` (`vaultservice.go:42`), and each bound method calls one `vault.Service` method and turns its `*domain.Problem` into the returned error (`vaultservice.go:80`). The few lines of logic in the shell are native-only: the folder dialog (`vaultservice.go:118`) and opening a GitHub page in the browser (`vaultservice.go:197`).
+- **The shell only wires and forwards.** `main.go` creates the Wails application with one service and one window (`main.go:16`, `main.go:43`). `VaultService` builds the core in `ServiceStartup` (`vaultservice.go:43`), and each bound method calls one `vault.Service` method and turns its `*domain.Problem` into the returned error (`vaultservice.go:82`). The few lines of logic in the shell are native-only: the folder dialog (`vaultservice.go:126`) and opening a GitHub page in the browser (`vaultservice.go:206`).
 - **The window is a view.** It renders pages of the index on request and re-queries when told the index changed. It holds no repo state of its own beyond the rows it's showing ([UI ↔ core boundary](#ui--core-boundary)).
 - **One process, no servers.** The frontend is built into `frontend/dist` and embedded with `//go:embed all:frontend/dist` (`main.go:12`). The only external dependencies are GitHub's API and `git clone` over HTTPS.
 
@@ -98,7 +98,7 @@ flowchart TD
 | `Estimate(login)` | The estimate so far | `core/vault/estimate.go:103` |
 | `DefaultFolder()` | `~/StarVault` | `core/platform/dirs.go:40` |
 | `CheckFolder(path)` | Validates a candidate vault folder and reports free space and margin | `core/vault/estimate.go:143` |
-| `ChooseFolder(current)` | Native folder dialog; `""` when cancelled | `vaultservice.go:118` (shell only) |
+| `ChooseFolder(current)` | Native folder dialog; `""` when cancelled | `vaultservice.go:126` (shell only) |
 | `CreateVault(path, login)` | Creates the vault and starts work | `core/vault/create.go:175` |
 | `OpenVault(path)` | "I already have a vault…" | `core/vault/create.go:254` |
 | `OpenLastVault()` | Reopens the last vault, or fails with `vault.none` | `core/vault/create.go:241` |
@@ -107,12 +107,12 @@ flowchart TD
 | `Repo(id)` | One repo's details, its absolute path and whether it's downloading | `core/vault/queries.go:91` |
 | `Openers()` | Installed editors, then the file manager | `core/platform/openers.go:47` |
 | `Open(id, opener)` / `Reveal(id)` | Opens a kept repo's folder in an app / the file manager | `core/vault/queries.go:141`, `:153` |
-| `OpenOnGitHub(id)` | Opens `https://github.com/<full_name>` after validating the name | `vaultservice.go:197` (shell only) |
-| `ReportError(message)` | Writes a window error to the Go log | `vaultservice.go:210` |
+| `OpenOnGitHub(id)` | Opens `https://github.com/<full_name>` after validating the name | `vaultservice.go:206` (shell only) |
+| `ReportError(message)` | Writes a window error to the Go log | `vaultservice.go:219` |
 
-**Errors.** Core methods return `*domain.Problem` (code, scope, user sentence, redacted detail, retry, actions; `core/domain/problem.go:50`). The shell returns it as the method's error through `fail()`, which avoids Go's typed-nil trap and logs `internal` problems (`vaultservice.go:80`). The window reads it back from the rejection's `cause` with `asProblem`, falling back to a generic `internal` problem (`frontend/src/lib/api.ts:13`). That the problem arrives as `cause` is stated by the comments at `vaultservice.go:33` and `frontend/src/lib/api.ts:1`; **Not verified** by running the app.
+**Errors.** Core methods return `*domain.Problem` (code, scope, user sentence, redacted detail, retry, actions; `core/domain/problem.go:50`). The shell returns it as the method's error through `fail()`, which avoids Go's typed-nil trap and logs `internal` problems (`vaultservice.go:82`). The window reads it back from the rejection's `cause` with `asProblem`, falling back to a generic `internal` problem (`frontend/src/lib/api.ts:13`). That the problem arrives as `cause` is stated by the comments at `vaultservice.go:33` and `frontend/src/lib/api.ts:1`; **Not verified** by running the app.
 
-**Go → window.** Two typed events are registered (`vaultservice.go:23`, `vaultservice.go:28`) and forwarded from the core's subscriber (`vaultservice.go:59`):
+**Go → window.** Two typed events are registered (`vaultservice.go:23`, `vaultservice.go:28`) and forwarded from the core's subscriber (`vaultservice.go:61`):
 
 | Event | Payload | Meaning |
 |---|---|---|
@@ -140,8 +140,8 @@ The core coalesces changes on one dispatcher goroutine: at most one `Change` per
 
 ## Startup sequence
 
-1. `main` creates `VaultService`, then the Wails application with that service, the embedded assets, "quit when the last window closes" on macOS, and single-instance handling that shows and focuses the running window on a second launch (`main.go:16`). It creates one 1100 × 720 window (minimum 760 × 480) and calls `app.Run()` (`main.go:43`, `main.go:52`).
-2. Wails calls `ServiceStartup` (`vaultservice.go:42`):
+1. `main` creates `VaultService`, then the Wails application with that service, the embedded assets, "quit when the last window closes" on macOS, and single-instance handling that shows and focuses the running window on a second launch (`main.go:16`). It creates one 1100 × 720 window (minimum 760 × 480) and calls `app.Run()` (`main.go:43`, `main.go:53`).
+2. Wails calls `ServiceStartup` (`vaultservice.go:43`):
    1. `platform.DataDir()`, honouring `STARVAULT_DATA_DIR`, then `MkdirAll(dataDir, 0o700)`.
    2. `overrides()`: read the development overrides (empty in release builds).
    3. `github.New` with the User-Agent `StarVault/0.2.0` and, in development, `STARVAULT_GITHUB_API`.
@@ -151,7 +151,7 @@ The core coalesces changes on one dispatcher goroutine: at most one `Change` per
 
 ## Shutdown
 
-`ServiceShutdown` calls `Service.Close` (`vaultservice.go:72`). `Close` cancels every running estimate, then closes the open vault: it cancels the vault's context, **waits** for the scheduler, listings and downloads to return, and closes the index (`core/vault/service.go:204`, `core/vault/create.go:402`). Cancelling a download kills git's whole process group, so no helper keeps writing into staging (`core/gitengine/proc_unix.go:13`, `core/gitengine/proc_windows.go:12`). A cancelled download records nothing, and its staging folder is swept at the next open (`core/vault/scheduler.go:177`). Finally `Close` stops the dispatcher. `TestQuitMidDownloadAndResume` checks that no half copy is left behind (`core/vault/vault_test.go:245`; **Ran**).
+`ServiceShutdown` calls `Service.Close` (`vaultservice.go:74`). `Close` cancels every running estimate, then closes the open vault: it cancels the vault's context, **waits** for the scheduler, listings and downloads to return, and closes the index (`core/vault/service.go:204`, `core/vault/create.go:402`). Cancelling a download kills git's whole process group, so no helper keeps writing into staging (`core/gitengine/proc_unix.go:13`, `core/gitengine/proc_windows.go:12`). A cancelled download records nothing, and its staging folder is swept at the next open (`core/vault/scheduler.go:177`). Finally `Close` stops the dispatcher. `TestQuitMidDownloadAndResume` checks that no half copy is left behind (`core/vault/vault_test.go:245`; **Ran**).
 
 Closing the window quits the app in phase 1. The tray arrives in phase 2 (`main.go:25`).
 

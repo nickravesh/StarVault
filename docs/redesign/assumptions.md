@@ -54,8 +54,8 @@ Owner decision: *"do what is best."* So the design avoids depending on any git b
 
 | # | Working assumption | Confidence | Design depends on it | If it's wrong | Verify later by |
 |---|---|---|---|---|---|
-| P1 | **Wails v3 is ready** for production: tray, multiple windows, hide on close, notifications, and native dialogs on macOS, Windows and Linux. | **Owner-confirmed. macOS checked 2026-12-10** (Wails v3.1.0, see §7). Windows and Linux not yet run. | ADR-002 (no fallback stack) | Fill gaps with Go libraries behind the same interfaces, never a different stack | Phase 1 integration checklist (roadmap): macOS done; Windows, Ubuntu and KDE still to run |
-| P2 | On Linux the tray uses StatusNotifierItem. KDE, Cinnamon, XFCE (with its plugin) and GNOME with the AppIndicator extension show it. Stock GNOME doesn't. | Medium-high | The no-tray fallback (ADR-001) | The fallback already covers the "no tray" case. | Run on stock Ubuntu, Fedora and KDE |
+| P1 | **Wails v3 is ready** for production: tray, multiple windows, hide on close, notifications, and native dialogs on macOS, Windows and Linux. | **Owner-confirmed. Checked on macOS (2026-12-10), and on Windows and Ubuntu in CI (2026-12-11)** (Wails v3.1.0, see §7). Every automatic check passes on all three. | ADR-002 (no fallback stack) | Fill gaps with Go libraries behind the same interfaces, never a different stack | Runs in CI on every push (`tools/wailscheck`). Still by hand: KDE, and what needs a person (phase 5) |
+| P2 | On Linux the tray uses StatusNotifierItem. KDE, Cinnamon, XFCE (with its plugin) and GNOME with the AppIndicator extension show it. Stock GNOME doesn't. | Medium-high | The no-tray fallback (ADR-001) | The fallback already covers the "no tray" case. | CI's Ubuntu has no tray host: creating the tray logs "org.kde.StatusNotifierWatcher was not provided" and the app carries on, so the app can't assume a tray exists. Still to run on stock Ubuntu, Fedora and KDE desktops. |
 | P3 | `modernc.org/sqlite` includes FTS5, and handles 10,000 rows within the 30 ms Find budget. | **Confirmed on macOS** (§7): worst prefix search 2.9 ms over 10,000 rows | Find (ADR-004) | Use a trigram table or an in-memory index, behind the same query API | Phase 1 integration checklist |
 | P4 | Linux desktops with GNOME Keyring or KWallet (5.97+) provide Secret Service. Minimal setups often don't. | Medium | Token storage (ADR-008) | Already designed: no plaintext fallback, the token lasts for the session only | Phase 5 Linux test matrix |
 | P5 | Cloud-synced folders can be detected by path:<br>macOS `~/Library/Mobile Documents/` and `~/Library/CloudStorage/`;<br>Windows OneDrive environment variables and known folders;<br>Linux `~/Dropbox`.<br>Network volumes can be detected by filesystem type (smbfs, nfs, cifs, webdav, fuse.sshfs). | Medium | The cloud and network folder warning (system design §5.2) | A missed folder only means a missing warning. The index is local regardless (ADR-004). | E6, during phase 3 |
@@ -63,10 +63,11 @@ Owner decision: *"do what is best."* So the design avoids depending on any git b
 | P7 | Shipping git as a separate executable, with its licence and a source offer, satisfies GPL-2.0 next to StarVault's GPL-3.0. | High | ADR-003 (owner-approved) | — | A licence check before release |
 | P8 | Go handles Windows long paths for absolute paths, and git needs `core.longpaths=true`. | High | Deep repo paths on Windows | — | E7 |
 | P9 | The OS reports metered networks and power saving:<br>macOS: expensive or constrained network path, and Low Power Mode;<br>Windows: network cost and Battery Saver;<br>Linux: NetworkManager's `Metered` property and power-profiles-daemon over D-Bus. | Medium | Deferring big downloads (system design §3.8) | Without a signal, downloads proceed, and Pause still works. | Phase 5 platform matrix |
+| P10 | Wails 3.1 builds against **GTK 4 and WebKitGTK 6.0** on Linux. Ubuntu 24.04 and current Fedora and Debian ship them; Ubuntu 22.04 doesn't. | Medium-high | Which Linux versions can run StarVault (phase 5 packages already depend on GTK 4) | Build with `-tags gtk3` (WebKitGTK 4.1) for older systems | Phase 5 Linux test matrix |
 
 ## 5. Assumptions about users
 
-These are hypotheses about people, not technology. They're listed in [00-idea-brief.md](00-idea-brief.md) (A1–A5) and marked **[hypothesis]** in [01-experience.md](01-experience.md). The main one is that the first repo opens in under 90 seconds. They're verified by watching people use phase 1, in experiment E1 ([04-roadmap.md](04-roadmap.md#3-risks-and-experiments)), not by reasoning.
+These are hypotheses about people, not technology. They're listed in [00-idea-brief.md](00-idea-brief.md) (A1–A5) and marked **[hypothesis]** in [01-experience.md](01-experience.md). The main one is that the first repo opens in under 90 seconds. They're verified by watching people use a release candidate, in experiment E1 (phase 5) ([04-roadmap.md](04-roadmap.md#3-risks-and-experiments)), not by reasoning.
 
 ## 6. Design changes made because of these assumptions
 
@@ -95,4 +96,25 @@ Run on 2026-12-10 with a throwaway harness (not committed): Wails v3.1.0, Go 1.2
 | Sandboxed README frame | **Pass.** With `sandbox=""` and `srcdoc`, the frame's script didn't run, and the parent couldn't reach the frame's document. |
 | Start-up | 0.4 s from process start to the page's first script. |
 
-**Still to run:** the same harness on Windows (WebView2), stock-GNOME Ubuntu (no tray, WebKitGTK) and KDE.
+### Windows and Ubuntu, in CI (2026-12-11)
+
+The harness is now committed as `tools/wailscheck` and runs in GitHub Actions on every push, on all three systems ([development.md](../development.md#verifying-a-change)). Its results appear as notices on each run. These are from run 48800588430 (commit `c0cc31a`).
+
+| Check | Windows Server 2025, WebView2 158 | Ubuntu 24.04, WebKitGTK 6.0 under Xvfb |
+|---|---|---|
+| Page loads and talks to Go | **Pass.** 10.0 s to the first script: a cold WebView2 start on the runner | **Pass.** 1.6 s |
+| Single instance | **Pass.** The second launch exited in 52 ms and was reported | **Pass.** 25 ms |
+| Hide on close | **Pass** | **Pass** |
+| Tray icon with a menu | Created without errors | Created; Wails logged that there's no StatusNotifierWatcher (no tray host), see P2 |
+| Notifications | **Pass.** The service started and a notification was sent | The service started; sending failed because the runner has no notification daemon |
+| Launch at login | **Pass.** Enabled, then disabled | **Pass** |
+| Sandboxed README frame | **Pass.** No script, no access from the parent | **Pass** |
+| Drop handler (synthetic) | **Pass** | **Pass** |
+| SQLite FTS5 on the real index | **Pass.** Slowest Find 15.8 ms; a page at offset 5,000 took 28.4 ms | **Pass.** 11.7 ms; 23.5 ms |
+| 10,000-row list | **Pass.** First rows 19 ms; frames p50 16 ms, p95 16 ms | **Pass.** 39 ms; p50 8 ms, p95 16 ms |
+
+Find stays well under its 30 ms budget, but a library page deep in a 10,000-row list (offset paging) comes close to 30 ms on the Windows runner. That's worth keyset paging when big lists arrive (phase 4).
+
+The same CI job also runs the first minute end to end in the real app against the fake GitHub. Start → first Safe repo took 0.5 s on Ubuntu and 1.0 s on Windows. On Windows it found a bug: Return pressed before the selected repo's details had loaded was ignored. Return now waits for them.
+
+**Still by hand:** KDE and stock-GNOME desktops (P2), and what needs a person: a real drag from a browser, the folder dialog, seeing the tray icon and a notification. These are in phase 5's platform matrix.

@@ -6,7 +6,7 @@ StarVault keeps state in two places: **StarVault's data folder**, which holds th
 
 ## StarVault's data folder
 
-Where it is: `platform.DataDir()` (`core/platform/dirs.go:18`). On macOS that's `~/Library/Application Support/StarVault`, on Windows `%AppData%\StarVault`, and on Linux `$XDG_DATA_HOME/StarVault` or `~/.local/share/StarVault`. `STARVAULT_DATA_DIR` replaces it in any build ([configuration.md](configuration.md#environment-variables)). The shell creates it with mode `0700` (`vaultservice.go:47`).
+Where it is: `platform.DataDir()` (`core/platform/dirs.go:18`). On macOS that's `~/Library/Application Support/StarVault`, on Windows `%AppData%\StarVault`, and on Linux `$XDG_DATA_HOME/StarVault` or `~/.local/share/StarVault`. `STARVAULT_DATA_DIR` replaces it in any build ([configuration.md](configuration.md#environment-variables)). The shell creates it with mode `0700` (`vaultservice.go:48`).
 
 ```
 <data folder>/
@@ -253,7 +253,7 @@ Problems live at two levels:
 | `vault.none` | No vault yet: the window shows the welcome screen |
 | `repo.notFound` | No repo with that id, or a 404 from GitHub before it's reinterpreted |
 | `open.failed` | A repo couldn't be opened or revealed, or isn't downloaded yet (`core/vault/queries.go:130`) |
-| `internal` | Anything unexpected. The shell logs these (`vaultservice.go:84`). |
+| `internal` | Anything unexpected. The shell logs these (`vaultservice.go:86`). |
 
 ## Summary counts
 
@@ -275,6 +275,6 @@ The library's search box takes the Find grammar ([spec §3.2](redesign/02-produc
 | `size:>1gb`, `size:<=500mb` | The shown size (measured or estimated). `size:1gb` means `>=`. Units `b`, `k`/`kb`, `m`/`mb`, `g`/`gb`, `t`/`tb`, binary. |
 | `starred:<2020`, `pushed:>=2026-01`, `starred:2025-05-17` | A year, month or day as a half-open UTC period |
 
-Anything it can't read as a token is searched as a plain word, so `c++:` still works. A known key with a bad value (`is:bogus`, `size:huge`) is dropped and explained in `notes`, which the window shows under the header (`core/query/query.go:78`, `frontend/src/lib/Library.svelte:266`).
+Anything it can't read as a token is searched as a plain word, so `c++:` still works. A known key with a bad value (`is:bogus`, `size:huge`) is dropped and explained in `notes`, which the window shows under the header (`core/query/query.go:78`, `frontend/src/lib/Library.svelte:272`).
 
 Sorts are `starred` (newest star first, the default), `name`, `updated`, `size` and `status` (`core/index/read.go:91`). A page holds up to 1,000 rows, 200 by default (`core/index/read.go:77`).

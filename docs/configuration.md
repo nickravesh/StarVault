@@ -10,7 +10,7 @@ Read in **every** build, release builds included:
 
 | Variable | Effect | Where |
 |---|---|---|
-| `STARVAULT_DATA_DIR` | Replaces StarVault's data folder (settings, indexes, git config). Use it to keep experiments away from your real data. The path isn't validated; the shell creates it with mode `0700`. | `core/platform/dirs.go:19`, `vaultservice.go:47`. Tested by `TestDataDirOverride` (`core/platform/platform_test.go:9`). |
+| `STARVAULT_DATA_DIR` | Replaces StarVault's data folder (settings, indexes, git config). Use it to keep experiments away from your real data. The path isn't validated; the shell creates it with mode `0700`. | `core/platform/dirs.go:19`, `vaultservice.go:48`. Tested by `TestDataDirOverride` (`core/platform/platform_test.go:9`). |
 | `STARVAULT_GIT` | The git binary to run, instead of the bundled one. It must exist and not be a folder, or there's no git at all (`git.missing`). It must still be git 2.40 or newer. Meant for packagers ([ADR-003](redesign/decisions/ADR-003-git-engine.md)). Until phase 5 bundles git, it's also the only way a release build can open a vault (root README). | `core/gitengine/engine.go:306`, `core/gitengine/engine.go:87` |
 | `XDG_DATA_HOME` | On Linux only, the base of the data folder (`$XDG_DATA_HOME/StarVault`) | `core/platform/dirs.go:22` |
 | `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY` (and lowercase forms) | Passed through to git (`core/gitengine/engine.go:173`). The GitHub client uses Go's default transport, which also reads them (**Inferred**: `core/github/client.go:70` sets no transport). | |
@@ -24,9 +24,17 @@ These exist only in development builds, the ones compiled **without** `-tags pro
 
 | Variable | Effect | Where |
 |---|---|---|
-| `STARVAULT_GITHUB_API` | The GitHub API base URL instead of `https://api.github.com`, e.g. the fake GitHub's `http://127.0.0.1:<port>` | `overrides_dev.go:27`, `vaultservice.go:51`, `core/github/client.go:63` |
+| `STARVAULT_GITHUB_API` | The GitHub API base URL instead of `https://api.github.com`, e.g. the fake GitHub's `http://127.0.0.1:<port>` | `overrides_dev.go:27`, `vaultservice.go:52`, `core/github/client.go:63` |
 | `STARVAULT_GIT_BASE` | The clone base instead of `https://github.com/`. Repos are cloned from `<base><owner>/<repo>.git`. Setting it also allows `file://` URLs, so it can point at local fixtures. | `overrides_dev.go:69`, `core/gitengine/dev.go:12`, `core/gitengine/engine.go:76`, `core/gitengine/engine.go:162` |
 | `STARVAULT_DISK_MARGIN` | A fixed disk margin instead of max(10 GB, 5%) capped at 50 GB. Accepts `1GB`, `500MB`, `2 TB` or a plain byte count; units are binary (`KB` = 1,024 bytes) and the value must be positive. **A bad value stops the app at startup** with `log.Fatalf`. | `overrides_dev.go:28`, `overrides_dev.go:50`, `core/diskguard/diskguard.go:50` |
+
+The self-test reads three more (`selftest_dev.go:29`). It also needs `STARVAULT_DATA_DIR`, and refuses to start without it, so it never touches real data:
+
+| Variable | Effect |
+|---|---|
+| `STARVAULT_SELFTEST` | Turns the self-test on and names its results file. In the real window it types the username, presses Start, waits for the first Safe repo and presses Return, then writes `<name>.json` and `<name>.md` and quits. It exits 1 if a step fails or is over budget. Open is recorded, not performed. |
+| `STARVAULT_SELFTEST_VAULT` | The vault folder the welcome screen offers. Required. |
+| `STARVAULT_SELFTEST_LOGIN` | The username to type. Default `maya-dev`, the fake GitHub's user. |
 
 When any of them is set, the app logs `development overrides: GitHub API …, git base …, disk margin … bytes` (`overrides_dev.go:35`). Development builds also fall back to the git on your `PATH`, and say so on stderr (`core/gitengine/engine.go:325`, `core/gitengine/dev.go:7`).
 
@@ -52,7 +60,7 @@ The prototype's `~/.starvault/config.json` is never read by this code.
 
 ## What StarVault takes from your git setup
 
-Almost nothing, on purpose ([system design §3.6](redesign/03-system-design.md#36-git-engine)). Every git call runs with `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL` pointing at StarVault's own file, `GIT_TERMINAL_PROMPT=0`, `LC_ALL=C` and a few more, and with an allowlisted environment: `PATH`, home and temp folders, proxies and certificate paths only (`core/gitengine/engine.go:173`, `core/gitengine/engine.go:177`). `TestEnvironmentIsAllowlisted` checks that other variables don't leak (`core/gitengine/engine_test.go:224`).
+Almost nothing, on purpose ([system design §3.6](redesign/03-system-design.md#36-git-engine)). Every git call runs with `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL` pointing at StarVault's own file, `GIT_TERMINAL_PROMPT=0`, `LC_ALL=C` and a few more, and with an allowlisted environment: `PATH`, home and temp folders, proxies and certificate paths only (`core/gitengine/engine.go:173`, `core/gitengine/engine.go:177`). `TestEnvironmentIsAllowlisted` checks that other variables don't leak (`core/gitengine/engine_test.go:226`).
 
 The only keys read from your own global git config are `http.proxy`, `http.sslCAInfo`, `http.sslCAPath` and `http.sslBackend`, which are passed on as `-c` overrides (`core/gitengine/engine.go:198`). Everything else, including credential helpers, hooks, `url.*.insteadOf` and LFS filters, is ignored or explicitly overridden (`core/gitengine/engine.go:110`).
 

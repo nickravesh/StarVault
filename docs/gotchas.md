@@ -41,7 +41,7 @@ The files that differ:
 
 Two consequences:
 
-- `go vet ./...` and `go test ./...` only compile the development files. A mistake in a `production` file shows up in the production test and in `wails3 build`, which CI runs (`.github/workflows/ci.yml:66`, `ci.yml:69`).
+- `go vet ./...` and `go test ./...` only compile the development files. A mistake in a `production` file shows up in the production test and in `wails3 build`, which CI runs (`.github/workflows/ci.yml:86`, `ci.yml:89`).
 - A release build can't be pointed at another GitHub or at local fixtures, on purpose. Anything that lets it be is a security bug.
 
 ## Release builds never use the system git

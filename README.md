@@ -34,7 +34,7 @@ docs/redesign/             product spec, system design, decisions, roadmap
 
 ## Develop
 
-You need Go 1.26, Node 24, git, and the Wails 3 CLI:
+You need Go 1.26, Node 24, git, and the Wails 3 CLI. On Linux you also need GTK 4 and WebKitGTK 6.0 (on Ubuntu: `libgtk-4-dev libwebkitgtk-6.0-dev`).
 
 ```bash
 go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
@@ -95,6 +95,10 @@ STARVAULT_DATA_DIR=/tmp/sv-data STARVAULT_GITHUB_API=<printed> STARVAULT_GIT_BAS
 Then type `maya-dev`, and use **Change…** to pick a throwaway vault folder (the default is `~/StarVault`). If your disk is nearly full, add `STARVAULT_DISK_MARGIN=1GB`.
 
 Development builds use the git on your `PATH` and print a warning. Release builds only use StarVault's own bundled git, or the one `STARVAULT_GIT` names.
+
+### What CI checks
+
+On macOS, Windows and Ubuntu, CI runs the tests and builds the app. It then opens real windows for two more runs: the Wails integration checklist (`tools/wailscheck`), and the first minute end to end, which types `maya-dev` into the real window against the fake GitHub and times it. Failures and both summaries appear as annotations on the run, which anyone can read without signing in ([development.md](docs/development.md#verifying-a-change)).
 
 ## Documents
 

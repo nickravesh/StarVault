@@ -9,8 +9,8 @@ Each rule is a claim you can check, followed by how I checked it and the excepti
 **1. The core doesn't know about Wails.** Nothing under `core/` imports Wails, so all of it can be tested with `go test` alone.
 *Checked:* `go list -deps ./core/... | grep -c wailsapp` prints `0` (**Ran**).
 
-**2. The shell holds no logic.** Every method of `VaultService` passes its arguments to `vault.Service` and turns a `*domain.Problem` into the error Wails sends (`fail`, `vaultservice.go:80`).
-*Exceptions:* the parts that need Wails or are too small to move: `ChooseFolder` opens the native dialog and starts it at the nearest folder that exists (`vaultservice.go:118`); `OpenOnGitHub` checks the name and opens the browser (`vaultservice.go:197`); `DefaultFolder` calls `platform` directly (`vaultservice.go:103`); `ReportError` logs (`vaultservice.go:210`).
+**2. The shell holds no logic.** Every method of `VaultService` passes its arguments to `vault.Service` and turns a `*domain.Problem` into the error Wails sends (`fail`, `vaultservice.go:82`).
+*Exceptions:* the parts that need Wails or are too small to move: `ChooseFolder` opens the native dialog and starts it at the nearest folder that exists (`vaultservice.go:126`); `OpenOnGitHub` checks the name and opens the browser (`vaultservice.go:206`); `DefaultFolder` calls `platform` directly (`vaultservice.go:108`); `ReportError` logs (`vaultservice.go:219`).
 
 **3. Side effects go through interfaces.** `vault.Service` reaches GitHub, git, the disk and other apps only through the `GitHub`, `Git`, `Disk` and `Opener` interfaces and a `Now` function (`core/vault/service.go:23`). The tests swap in the fake GitHub, fixture repos and a fake disk.
 *Exception:* plain file operations in the vault folder (`vault.json`, renames out of staging, reading sidecars) use `os` directly; the tests run them against temp folders.
@@ -43,7 +43,7 @@ Each rule is a claim you can check, followed by how I checked it and the excepti
 **12. Nothing outside staging is deleted.** A download happens in `.starvault/staging/<github id>` and is renamed into place only when complete.
 *Checked:* outside tests, `os.RemoveAll` is called only on staging: `core/vault/create.go:414` (the sweep at open) and `core/vault/scheduler.go:149`, `:171` (one download's staging folder) (**Ran**). `core/testsupport` removes its own temp folders.
 
-**13. git runs hardened.** Every git command is built by `Engine.command` (`core/gitengine/engine.go:224`), with StarVault's own global config, no system config, no terminal prompts, no hooks, an allowlisted environment and `-c` overrides that disable risky features (`core/gitengine/engine.go:110`, `:173`, `:177`). `TestHardeningOverridesRepoConfig` and `TestEnvironmentIsAllowlisted` check it (`core/gitengine/engine_test.go:198`, `:224`).
+**13. git runs hardened.** Every git command is built by `Engine.command` (`core/gitengine/engine.go:224`), with StarVault's own global config, no system config, no terminal prompts, no hooks, an allowlisted environment and `-c` overrides that disable risky features (`core/gitengine/engine.go:110`, `:173`, `:177`). `TestHardeningOverridesRepoConfig` and `TestEnvironmentIsAllowlisted` check it (`core/gitengine/engine_test.go:198`, `:226`).
 *Exception:* `userTransportSettings` runs `git config --global --get` with your full environment, once per key, to read your proxy and certificate settings (`core/gitengine/engine.go:198`). That's the one place your git config is read.
 
 **14. Release builds can't be redirected.** The GitHub and git overrides and the system-git fallback exist only in `!production` files ([gotchas.md](gotchas.md#the-production-build-tag)).
@@ -53,9 +53,9 @@ Each rule is a claim you can check, followed by how I checked it and the excepti
 ## Errors
 
 **16. Failures are Problems, not strings.** Anything the user may see is a `*domain.Problem` with a code, a scope, one plain sentence, a cleaned technical detail and a retry hint (`core/domain/problem.go:50`). The window shows `sentence`, and `detail` only inside a collapsed details element (`frontend/src/lib/VaultProblem.svelte:18`).
-*Exceptions:* `gitengine` returns Go errors, which `classify` turns into problems (`core/gitengine/clone.go:266`). Internal errors become `domain.Internal`, and the shell logs them (`vaultservice.go:84`).
+*Exceptions:* `gitengine` returns Go errors, which `classify` turns into problems (`core/gitengine/clone.go:266`). Internal errors become `domain.Internal`, and the shell logs them (`vaultservice.go:86`).
 
-**17. Return problems through `fail`.** A nil `*domain.Problem` stored in an `error` isn't nil, so the shell converts with `fail` and never returns a typed nil (`vaultservice.go:80`).
+**17. Return problems through `fail`.** A nil `*domain.Problem` stored in an `error` isn't nil, so the shell converts with `fail` and never returns a typed nil (`vaultservice.go:82`).
 
 ## Conventions
 

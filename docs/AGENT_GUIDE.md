@@ -40,7 +40,7 @@ A Wails v3 desktop app: a Go 1.26 core (`core/`) behind a thin shell (`main.go`,
 3. **Identity is GitHub's numeric id**, never the name: `repos.github_id` and `sources.github_user_id` are the unique keys (`core/index/migrations/0001_init.sql:14`, `:24`). Names are updated on rename.
 4. **Lists cross to the window as `[]`, never `null`.** Initialise slices you return (see `core/index/read.go:110`, `core/vault/queries.go:50`). See [gotchas.md](gotchas.md#lists-must-reach-the-window-as--never-null).
 5. **Bindings are generated as classes** (`build/Taskfile.yml:191`). Don't add `-i`.
-6. **Bound methods return `*domain.Problem` through `fail()`** (`vaultservice.go:80`), never a bare `error` string, so the window gets a code and a sentence.
+6. **Bound methods return `*domain.Problem` through `fail()`** (`vaultservice.go:82`), never a bare `error` string, so the window gets a code and a sentence.
 7. **Release builds never fall back to the system git** (`core/gitengine/prod.go:5`, `core/gitengine/engine.go:325`). Don't add a PATH lookup outside `!production` files.
 8. **Development overrides exist only under `//go:build !production`** (`overrides_dev.go:1`, `core/gitengine/dev.go:1`). A release build must not be pointable at another GitHub.
 9. **Nothing in a vault is deleted except staging.** `os.RemoveAll` is only called on `.starvault/staging` entries (`core/vault/create.go:414`, `core/vault/scheduler.go:149`, `:171`).
@@ -56,7 +56,7 @@ go vet ./... && go test ./...                                      # needs front
 wails3 build                                                       # release build into bin/
 ```
 
-`go test ./...` and `go vet ./...` fail with `pattern all:frontend/dist: no matching files found` until the frontend is built (**Ran**). CI runs the steps in this order (`.github/workflows/ci.yml:44`). See [development.md](development.md#verifying-a-change).
+`go test ./...` and `go vet ./...` fail with `pattern all:frontend/dist: no matching files found` until the frontend is built (**Ran**). CI runs the steps in this order (`.github/workflows/ci.yml:64`). See [development.md](development.md#verifying-a-change).
 
 To try the app without the network or your real data, run it against the fake GitHub: [development.md § Running against the fake GitHub](development.md#running-against-the-fake-github).
 

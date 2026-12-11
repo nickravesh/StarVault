@@ -9,7 +9,7 @@ StarVault is a single-user **desktop app** (Wails v3: a Go core and a Svelte 5 w
 1. The welcome screen asks one question, *whose stars?*, looks the user up as they type, and estimates the disk space their stars need (`frontend/src/lib/Welcome.svelte:45`, `core/vault/estimate.go:38`).
 2. **Start keeping my stars** creates a vault folder (default `~/StarVault`) and a local SQLite index, and the star list streams into the library page by page (`core/vault/create.go:175`, `core/vault/listing.go:22`).
 3. Repos download **smallest first**, four at a time, into a staging folder and are then moved into `<vault>/<owner>/<repo>`. Each one turns **Safe** as it lands (`core/index/write.go:168`, `core/vault/scheduler.go:134`).
-4. In the library, **Return** opens the selected repo in the first editor found (VS Code, Cursor, Zed or Sublime Text, else the file manager), and **⌥⌘R** (Ctrl+Alt+R elsewhere) shows it in the file manager (`frontend/src/lib/Library.svelte:44`, `frontend/src/lib/Library.svelte:131`, `frontend/src/lib/Library.svelte:167`, `core/platform/openers.go:47`).
+4. In the library, **Return** opens the selected repo in the first editor found (VS Code, Cursor, Zed or Sublime Text, else the file manager), and **⌥⌘R** (Ctrl+Alt+R elsewhere) shows it in the file manager (`frontend/src/lib/Library.svelte:44`, `frontend/src/lib/Library.svelte:133`, `frontend/src/lib/Library.svelte:173`, `core/platform/openers.go:47`).
 
 There's no server, no account and no token. The only network traffic is GitHub's REST API (anonymous) and `git clone` over HTTPS.
 
@@ -44,7 +44,7 @@ Every statement about the code was checked against the cited lines. Where more t
 
 - **Ran:** I ran it on macOS (Go 1.26.0, git 2.54.0) on 2026-12-11. That covers `go test ./core/... ./tools/...`, `go test -tags production ./core/gitengine/`, `go vet ./core/... ./tools/...`, `wails3 generate bindings -ts`, `go test .` without `frontend/dist`, and a short run of `tools/fakegithub` queried with `curl`.
 - **Inferred:** it follows from the cited code, but I didn't run it.
-- **Not verified:** I couldn't check it. The main gap: I didn't launch the desktop app (`wails3 dev` or a release build) or run `npm run check` and `npm run build`, because that needs `npm ci` to download packages. CI runs both on macOS, Windows and Ubuntu (`.github/workflows/ci.yml:51`, `.github/workflows/ci.yml:55`).
+- **Not verified:** I couldn't check it. The main gap: I didn't launch the desktop app (`wails3 dev` or a release build) or run `npm run check` and `npm run build`, because that needs `npm ci` to download packages. CI runs both on macOS, Windows and Ubuntu (`.github/workflows/ci.yml:71`, `.github/workflows/ci.yml:75`).
 
 ## The earlier prototype and its docs
 

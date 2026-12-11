@@ -93,6 +93,8 @@
     // 3. Sync Success (Individual Repo)
     EventsOn("sync:success", (data: any) => {
         updateRepoStatus(data.name, 'synced');
+        // Refresh stats dynamically whenever a download completes
+        GetVaultStats().then(s => vaultStats = s);
     });
 
     // 4. Metadata/List Refresh (The Grid Loader)

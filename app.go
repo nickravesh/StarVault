@@ -47,6 +47,13 @@ func (a *App) startup(ctx context.Context) {
 	a.pool.EventEmitter = func(eventName string, data interface{}) {
 		runtime.EventsEmit(a.ctx, eventName, data)
 	}
+
+	// --- AUTO-SYNC LOGIC ---
+	if a.config.Settings.AutoSync && a.config.Settings.RootPath != "" {
+		fmt.Println("🚀 Auto-Sync Enabled: Starting background sync...")
+		go a.StartSync()
+	}
+
 	fmt.Println("✅ App bridge connected!")
 }
 

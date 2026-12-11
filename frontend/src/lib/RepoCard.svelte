@@ -27,7 +27,7 @@
       case 'synced': return 'default';
       case 'error': return 'destructive';
       case 'syncing': return 'secondary';
-      case 'skipped': return 'secondary'; // Uses secondary but overridden by class below
+      case 'skipped': return 'secondary';
       default: return 'outline';
     }
   })());
@@ -35,6 +35,29 @@
   let isSkipped = $derived(repo.status === 'skipped');
   let statusText = $derived(repo.status ? repo.status : "pending");
   let sizeDisplay = $derived(repo.size_kb > 0 ? `${(repo.size_kb / 1024).toFixed(1)} MB` : "< 1 KB");
+
+  // Relative Time Logic
+  const timeAgo = (dateStr: string) => {
+    if (!dateStr || dateStr === "") return "Never";
+    const date = new Date(dateStr);
+    if (isNaN(date.getTime())) return "Never";
+    
+    const seconds = Math.floor((new Date().getTime() - date.getTime()) / 1000);
+    
+    let interval = seconds / 31536000;
+    if (interval > 1) return Math.floor(interval) + "y ago";
+    interval = seconds / 2592000;
+    if (interval > 1) return Math.floor(interval) + "mo ago";
+    interval = seconds / 86400;
+    if (interval > 1) return Math.floor(interval) + "d ago";
+    interval = seconds / 3600;
+    if (interval > 1) return Math.floor(interval) + "h ago";
+    interval = seconds / 60;
+    if (interval > 1) return Math.floor(interval) + "m ago";
+    return "Just now";
+  };
+
+  let syncTime = $derived(timeAgo(repo.last_sync));
 
   const copyUrl = () => {
     navigator.clipboard.writeText(repo.url);
@@ -52,13 +75,11 @@
   
   <!-- HEADER: Title Only (With Marquee Effect) -->
   <Card.Header class="pb-2 space-y-0 relative">
-    <!-- Container: Limits width and applies Fade Mask -->
     <div 
         class="w-full overflow-hidden relative" 
         bind:clientWidth={outerWidth}
         style="mask-image: linear-gradient(to right, black 85%, transparent 100%); -webkit-mask-image: linear-gradient(to right, black 85%, transparent 100%);"
     >
-      <!-- Inner Text: w-max ensures it takes up full width for measurement -->
       <div 
         class="whitespace-nowrap w-max transition-transform duration-[4000ms] ease-linear will-change-transform"
         bind:clientWidth={innerWidth}
@@ -108,20 +129,11 @@
             {statusText}
         </Badge>
 
-        <!-- Copy Button -->
-        <Button 
-            variant="ghost" 
-            size="icon" 
-            class="h-6 w-6 text-muted-foreground hover:text-foreground transition-colors"
-            onclick={copyUrl}
-            title="Copy Clone URL"
-        >
-            {#if copied}
-                <Check class="h-3.5 w-3.5 text-green-500" />
-            {:else}
-                <Copy class="h-3.5 w-3.5" />
-            {/if}
-        </Button>
+        <!-- Sync Time (Only shows if synced or previously synced) -->
+        <div class="flex items-center gap-1 text-[10px] text-muted-foreground cursor-default shrink-0 ml-1" title={`Last Sync: ${repo.last_sync}`}>
+            <Clock size={11} />
+            <span>{syncTime}</span>
+        </div>
     </div>
 
   </Card.Footer>

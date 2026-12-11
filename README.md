@@ -1,16 +1,97 @@
-# README
+# StarVault
 
-## About
+A desktop app that keeps a copy of every GitHub repo you've starred on your own disk, kept up to date, and kept even if GitHub loses it.
 
-This is the official Wails Svelte-TS template.
+No account is needed. StarVault reads public information from GitHub and sends nothing anywhere else.
 
-## Live Development
+> **Status: phase 1 of the redesign ("the first minute").** Type a username, your stars stream into a library, the smallest repos download first and turn **Safe**, and Return opens one in your editor. Background updates, the tray, preserved versions and packaging come in phases 2–5 ([roadmap](docs/redesign/04-roadmap.md)). The earlier prototype is on `master`.
 
-To run in live development mode, run `wails dev` in the project directory. This will run a Vite development
-server that will provide very fast hot reload of your frontend changes. If you want to develop in a browser
-and have access to your Go methods, there is also a dev server that runs on http://localhost:34115. Connect
-to this in your browser, and you can call your Go code from devtools.
+## How it behaves
 
-## Building
+- **Every repo is an ordinary git folder** at `<vault>/<owner>/<repo>`, which works with any git tool. StarVault's own data for a repo lives in `.git/starvault/`.
+- **Full history** for repos up to 1 GB. Repos of 1–8 GB are kept as **current version only** (today's files, without past commits), and StarVault says so wherever it matters. Bigger repos wait for your OK.
+- **Your disk comes first.** StarVault keeps at least 10 GB or 5% of the disk free (whichever is larger, never more than 50 GB), and pauses rather than cut into that.
+- **Quitting is always safe.** A download in progress is discarded and starts again next time; a half-copied repo never appears in the vault.
 
-To build a redistributable, production mode package, use `wails build`.
+## Layout
+
+```
+main.go, vaultservice.go   the Wails v3 shell: one window, one bound service, no logic
+core/                      everything else, independent of the UI
+  domain/                  statuses, the history policy, problems, tuning constants
+  query/                   the Find grammar (owner:, is:, size:, …)
+  index/                   SQLite index (WAL, FTS5), migrations
+  github/                  GitHub API client
+  gitengine/               hardened git: clone into staging, then move into place
+  diskguard/               free space and reservations
+  platform/                app folders, editors, Finder/Explorer/Files
+  vault/                   the Vault API the window calls
+  testsupport/             a fake GitHub and local git fixtures for tests
+frontend/                  Svelte 5 + Tailwind 4
+tools/fakegithub/          a fake GitHub for running the app without the network
+docs/redesign/             product spec, system design, decisions, roadmap
+```
+
+## Develop
+
+You need Go 1.26, Node 24, git, and the Wails 3 CLI:
+
+```bash
+go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
+```
+
+Run the app with hot reload:
+
+```bash
+wails3 dev
+```
+
+Run the tests (they build small local git repos, so git must be installed):
+
+```bash
+go test ./...
+```
+
+Type-check the frontend (generate the bindings first):
+
+```bash
+wails3 task common:generate:bindings && (cd frontend && npm run check)
+```
+
+Build the release app (into `bin/`):
+
+```bash
+wails3 build
+```
+
+### Run against a fake GitHub
+
+Development builds read three overrides, which release builds (`-tags production`) compile out:
+
+| Variable | Effect |
+|---|---|
+| `STARVAULT_GITHUB_API` | Use this GitHub API base URL |
+| `STARVAULT_GIT_BASE` | Clone from this base instead of `https://github.com/` |
+| `STARVAULT_DISK_MARGIN` | Keep this much free instead of the normal margin, e.g. `1GB` |
+
+`STARVAULT_DATA_DIR` moves StarVault's own data folder (in any build). To try the whole first run offline, without touching your real data:
+
+```bash
+go run ./tools/fakegithub -root /tmp/sv-fixtures
+```
+
+It prints the two URLs to use. Then start a development build with them, plus a throwaway data folder:
+
+```bash
+STARVAULT_DATA_DIR=/tmp/sv-data STARVAULT_GITHUB_API=<printed> STARVAULT_GIT_BASE=<printed> wails3 dev
+```
+
+Then type `maya-dev`, and use **Change…** to pick a throwaway vault folder (the default is `~/StarVault`). If your disk is nearly full, add `STARVAULT_DISK_MARGIN=1GB`.
+
+Development builds use the git on your `PATH` and print a warning. Release builds only use StarVault's own bundled git (bundling arrives with packaging in phase 5).
+
+## Documents
+
+- [docs/redesign](docs/redesign/README.md): the idea brief, experience, product spec, system design, decisions and roadmap behind this code.
+- [docs/redesign/assumptions.md](docs/redesign/assumptions.md): what the design assumes and what has been checked.
+- The other files in [docs](docs/README.md) describe the earlier prototype on `master`.

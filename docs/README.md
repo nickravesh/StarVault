@@ -1,5 +1,7 @@
 # StarVault documentation
 
+> **On branch `phase-1-first-minute` and later, these onboarding docs describe the earlier Wails v2 prototype, which is still on `master`.** The new code follows [redesign/](redesign/README.md); start with the root [README](../README.md) for its layout and how to run it.
+
 > Last verified against commit `68c7150` **plus the uncommitted working-tree changes present on 2026-12-10** (`app.go`, `frontend/src/App.svelte`, `frontend/src/lib/RepoCard.svelte`, `frontend/src/stores/repoStore.ts`). Where `HEAD` differs, the docs say so.
 
 ## What StarVault is

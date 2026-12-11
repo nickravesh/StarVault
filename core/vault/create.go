@@ -249,6 +249,31 @@ func (s *Service) OpenLastVault(ctx context.Context) (VaultInfo, *domain.Problem
 	return s.openAt(ctx, st.LastVault, nil)
 }
 
+// OpenVault opens an existing vault folder, for example one made on another
+// computer. Repos already in it are recognised, not downloaded again.
+func (s *Service) OpenVault(ctx context.Context, path string) (VaultInfo, *domain.Problem) {
+	if s.HasVault() {
+		return VaultInfo{}, domain.NewProblem(domain.CodeVaultExists, domain.ScopeVault, "A vault is already open.", "")
+	}
+	clean, prob := validateVaultPath(path, s.cfg.DataDir)
+	if prob != nil {
+		return VaultInfo{}, prob
+	}
+	if _, err := os.Stat(filepath.Join(clean, ".starvault", "vault.json")); err != nil {
+		return VaultInfo{}, domain.NewProblem(domain.CodeInvalidPath, domain.ScopeInput, "That folder isn't a StarVault vault. Choose the folder that has your repos in it.", clean)
+	}
+	return s.openAt(ctx, clean, nil)
+}
+
+func hasSource(vf vaultFile, githubUserID int64) bool {
+	for _, fs := range vf.Sources {
+		if fs.GitHubUserID == githubUserID {
+			return true
+		}
+	}
+	return false
+}
+
 // openAt opens an existing vault folder.
 func (s *Service) openAt(ctx context.Context, path string, add *domain.Profile) (VaultInfo, *domain.Problem) {
 	b, err := os.ReadFile(filepath.Join(path, ".starvault", "vault.json"))
@@ -274,8 +299,20 @@ func (s *Service) openAt(ctx context.Context, path string, add *domain.Profile) 
 		return VaultInfo{}, domain.Internal(err)
 	}
 	now := s.cfg.Now()
-	if add != nil {
-		if _, err := db.EnsureStarSource(ctx, add.ID, add.Login, now); err != nil {
+	// The vault folder is the record of its sources; a fresh index (a new
+	// computer) learns them from vault.json.
+	if add != nil && !hasSource(vf, add.ID) {
+		vf.Sources = append(vf.Sources, fileSource{Kind: domain.SourceStars, Login: add.Login, GitHubUserID: add.ID})
+		if err := writeVaultFile(path, vf); err != nil {
+			db.Close()
+			return VaultInfo{}, domain.Internal(err)
+		}
+	}
+	for _, fs := range vf.Sources {
+		if fs.Kind != domain.SourceStars || fs.GitHubUserID == 0 {
+			continue
+		}
+		if _, err := db.EnsureStarSource(ctx, fs.GitHubUserID, fs.Login, now); err != nil {
 			db.Close()
 			return VaultInfo{}, domain.Internal(err)
 		}

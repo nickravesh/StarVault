@@ -147,6 +147,12 @@ func (s *VaultService) CreateVault(ctx context.Context, path, login string) (vau
 	return v, fail(prob)
 }
 
+// OpenVault opens an existing vault folder ("I already have a vault…").
+func (s *VaultService) OpenVault(ctx context.Context, path string) (vault.VaultInfo, error) {
+	v, prob := s.svc.OpenVault(ctx, path)
+	return v, fail(prob)
+}
+
 // OpenLastVault reopens the last vault; vault.none means show the welcome.
 func (s *VaultService) OpenLastVault(ctx context.Context) (vault.VaultInfo, error) {
 	v, prob := s.svc.OpenLastVault(ctx)

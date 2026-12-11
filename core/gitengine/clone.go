@@ -327,6 +327,32 @@ func WriteSidecar(dir string, s Sidecar) error {
 	return os.Rename(tmp, filepath.Join(p, "meta.json"))
 }
 
+// ReadSidecar reads a repo folder's .git/starvault/meta.json. A folder that
+// is a symlink, or whose .git is not a plain directory, has no sidecar.
+func ReadSidecar(dir string) (Sidecar, error) {
+	var s Sidecar
+	for _, p := range []string{dir, filepath.Join(dir, ".git")} {
+		st, err := os.Lstat(p)
+		if err != nil {
+			return s, err
+		}
+		if !st.IsDir() {
+			return s, fmt.Errorf("%s is not a plain folder", p)
+		}
+	}
+	b, err := os.ReadFile(filepath.Join(dir, ".git", "starvault", "meta.json"))
+	if err != nil {
+		return s, err
+	}
+	if err := json.Unmarshal(b, &s); err != nil {
+		return s, err
+	}
+	if s.GitHubID == 0 || (s.History != domain.HistoryFull && s.History != domain.HistoryCurrent) {
+		return s, fmt.Errorf("sidecar in %s is incomplete", dir)
+	}
+	return s, nil
+}
+
 // DiskUsage measures a folder's size in bytes (files only, symlinks not
 // followed).
 func DiskUsage(dir string) (int64, error) {

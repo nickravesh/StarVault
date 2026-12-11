@@ -3,9 +3,11 @@ package vault
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"starvault/core/diskguard"
@@ -141,6 +143,9 @@ func (v *openVault) download(ctx context.Context, d index.Download, staging stri
 		v.mu.Unlock()
 		v.kick()
 	}()
+	if v.adopt(d) {
+		return
+	}
 	_ = os.RemoveAll(staging)
 	_ = os.MkdirAll(filepath.Dir(staging), 0o755)
 
@@ -241,4 +246,44 @@ func (v *openVault) place(ctx context.Context, d index.Download, staging string,
 	v.clearProblem(domain.CodeOffline)
 	v.s.changed(rev, d.RepoID)
 	return nil
+}
+
+// adopt records a copy that's already in the vault folder instead of
+// downloading it again: a vault opened on a new computer, or an index that
+// was lost. Only a folder whose sidecar names this exact GitHub repo counts.
+func (v *openVault) adopt(d index.Download) bool {
+	owner, name, ok := strings.Cut(d.FullName, "/")
+	if !ok {
+		return false
+	}
+	base := safeComponent(owner) + "/" + safeComponent(name)
+	for i := 1; i < 10; i++ {
+		folder := base
+		if i > 1 {
+			folder = fmt.Sprintf("%s (%d)", base, i)
+		}
+		dir := filepath.Join(v.path, filepath.FromSlash(folder))
+		sc, err := gitengine.ReadSidecar(dir)
+		if err != nil {
+			if os.IsNotExist(err) && i > 1 {
+				return false
+			}
+			continue
+		}
+		if sc.GitHubID != d.GitHubID {
+			continue
+		}
+		if taken, err := v.db.FolderTaken(v.ctx, folder); err != nil || taken {
+			continue
+		}
+		size, _ := gitengine.DiskUsage(dir)
+		rev, err := v.db.FinishDownload(context.Background(), d.RepoID, folder, size, sc.History, v.s.cfg.Now())
+		if err != nil {
+			return false
+		}
+		_ = v.db.AddActivity(context.Background(), "adopted", d.RepoID, 0, map[string]any{"folder": folder}, v.s.cfg.Now())
+		v.s.changed(rev, d.RepoID)
+		return true
+	}
+	return false
 }

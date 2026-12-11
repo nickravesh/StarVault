@@ -371,6 +371,31 @@ func TestReopenExistingVaultFolder(t *testing.T) {
 	if info.ID != id {
 		t.Errorf("same vault expected: %s vs %s", info.ID, id)
 	}
+	waitFor(t, "adopted", 20*time.Second, func() bool { return counts(t, s2).ByStatus[domain.StatusSafe] == 3 })
+	dupes, _ := filepath.Glob(filepath.Join(w.vaultDir, "*", "* (2)"))
+	if len(dupes) != 0 {
+		t.Errorf("existing copies should be adopted, not downloaded again: %v", dupes)
+	}
+	s2.Close()
+
+	// Same again through "I already have a vault…", with no login at all.
+	w.dataDir = t.TempDir()
+	s3 := w.service(t)
+	if _, prob := s3.OpenVault(ctx, t.TempDir()); prob == nil || prob.Code != domain.CodeInvalidPath {
+		t.Errorf("an empty folder isn't a vault: %v", prob)
+	}
+	info, prob = s3.OpenVault(ctx, w.vaultDir)
+	if prob != nil {
+		t.Fatal(prob)
+	}
+	if len(info.Sources) != 1 || info.Sources[0].Login != "maya-dev" {
+		t.Errorf("sources should come from vault.json: %+v", info.Sources)
+	}
+	waitFor(t, "adopted again", 20*time.Second, func() bool { return counts(t, s3).ByStatus[domain.StatusSafe] == 3 })
+	dupes, _ = filepath.Glob(filepath.Join(w.vaultDir, "*", "* (2)"))
+	if len(dupes) != 0 {
+		t.Errorf("downloaded again: %v", dupes)
+	}
 }
 
 func TestFolderNames(t *testing.T) {

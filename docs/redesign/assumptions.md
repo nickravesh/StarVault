@@ -1,0 +1,78 @@
+# Working assumptions
+
+> **Owner decision (2026-12-10):** don't run the experiments now. Write the assumptions down, build on the most probable answer, and verify later.
+>
+> This file lists every assumption the design rests on that hasn't been tested. For each one it gives the answer the design uses now, how sure I am, what depends on it, what happens if it's wrong, and how to check it later. Wherever the other docs say **[verify]**, the matching entry is here.
+>
+> Confidence: **High** = documented, or widely relied on. **Medium** = consistent with my knowledge but not documented in detail. **Low** = an educated guess. My knowledge has a cutoff, so anything about GitHub or tool versions should be rechecked when implementation starts.
+
+## 1. Repo sizes (experiment E2)
+
+| # | Working assumption | Confidence | Design depends on it | If it's wrong | Verify later by |
+|---|---|---|---|---|---|
+| S1 | In a typical star list, the median repo's full history is 5–20 MB. About 90% are under 100 MB, about 1–2% are over 1 GB, and under 0.5% are over 8 GB. | Medium | The 1 GB and 8 GB thresholds (ADR-009). The claim that "nearly all" repos get full history. | Thresholds are two constants in one place. Changing them re-evaluates held repos only, so retuning needs no redesign. | Pull 3–5 real star lists (the owner's plus volunteers'), and plot the distribution of `size` and the cumulative total. |
+| S2 | Keeping 1,300 stars needs roughly 20–60 GB in total, with a handful of large repos making up a big share. The stories use 41 GB. | Medium | First-run wording, the space-limit offer (shown when the estimate is over a quarter of free space) | Only the wording and when the offer appears change. | Same data as S1 |
+| S3 | GitHub's `size` field (in KB) approximates the packed full history within about ±50%. It can be hours stale, and it excludes Git LFS content. | Medium | Estimates, the 1.5× reservation, and the 4× "much larger than reported" hold | Measured sizes replace estimates after each download, and the factors are constants. | Clone a sample of 30 repos and compare `size` with the measured `.git` size |
+| S4 | Estimating rule: full history on disk is about 2 × `size` (history plus checked-out files). Current version only is about 0.6 × `size`. | Low | The first-run breakdown and the "save about 60 GB" notice | The numbers are labelled "about", and measured sizes take over after download (principle 6). | Same sample as S3 |
+| S5 | Repos of 1–8 GB are mostly monorepos, game or data repos, and repos with committed binaries. Their current version is 10–40% of the full history. | Low | Whether "current version only" really saves enough space to be worth its trade-off | If the saving is small, raise the 1 GB threshold so more repos get full history. | Same sample as S3 |
+
+## 2. GitHub's behaviour (experiment E3)
+
+| # | Working assumption | Confidence | Design depends on it | If it's wrong | Verify later by |
+|---|---|---|---|---|---|
+| G1 | Conditional requests that get `304 Not Modified` don't count against the primary rate limit. GitHub documents this, and it's assumed to hold for anonymous requests too. | Medium-high | The cost of hourly checks | Little. The governor reads `X-RateLimit-Remaining` from every response and adapts. Budgets already assume the worst case (G4). | Send repeated conditional requests anonymously and watch the remaining count |
+| G2 | `GET /users/{login}/starred?per_page=100` with `Accept: application/vnd.github.star+json` returns `starred_at` plus full repo objects: `id`, `node_id`, `full_name`, `size`, `pushed_at`, `description`, `topics`, `language`, `default_branch`, `archived` and `disabled`. | High | The star list as the change feed (ADR-006). No per-repo requests are needed. | Missing fields would need per-repo lookups. That's expensive anonymously, so the token offer would appear sooner. | One request |
+| G3 | The starred list is ordered by starred date, newest first, so new stars always appear on page 1. | High | **Page 1 is checked first every hour**, so new stars arrive within the hour even when the rest of the list is round-robined | New stars could take a full pass (hours, anonymously). | One request after starring a repo |
+| G4 | Volatile fields (star, fork and issue counts, `updated_at`) change most pages within an hour, so page-level 304s are **rare**. | Medium | The budget: assume every page costs a request, and treat 304s as a bonus | Better than assumed: checks get cheaper. | Fetch the same pages an hour apart and compare ETags |
+| G5 | Limits: 60 requests an hour per IP anonymously, and 5,000 an hour with a token. Bursts are subject to secondary limits (concurrency, points per minute), signalled by 403 or 429 with `Retry-After`. | High | The governor, the round-robin, and the ~1,500-star token offer | The governor reads the headers, so only the offer threshold would move. | Read `/rate_limit` |
+| G6 | `GET /repositories/{id}` returns:<br>200 for a public repo, with its current `full_name` (no redirect);<br>404 for deleted, private or nonexistent repos;<br>451 with a `block` object (reason `dmca`) for legal takedowns;<br>403 with a `block` object for repos disabled by GitHub. | Medium | The disappearance table (system design §3.2) | A different code would be misclassified as "unknown". It would never become a false "Gone", because unknown codes are retried. The worst case is a late "Gone". | Look up known deleted, DMCA-blocked and disabled repos by id |
+| G7 | Repo ids are stable across renames and transfers. `/repos/{old-name}` redirects with 301, and git over HTTPS follows renames for a while. | High | Identity by id (ADR-007) | — | Rename a test repo of the owner's |
+| G8 | Fetching a deleted or private repo over HTTPS returns **401** (a credential request), not 404. With prompts disabled, git fails with an authentication error. | Medium-high | Git **authentication failures on a public repo trigger the disappearance check** instead of counting as an ordinary failure. | Some gone repos would show *Can't update* for a day before the daily id check marks them Gone. | Clone a nonexistent repo with `GIT_TERMINAL_PROMPT=0` |
+| G9 | `pushed_at` changes on any push, including tag pushes and branch deletions. It may lag by minutes. | Medium | "Changed repos within the hour" covering tags and deletions | Tag and deletion changes wait for the daily check. That's the stated worst case (ADR-006). | Push a tag to a test repo and re-read `pushed_at` |
+| G10 | Anonymous git over HTTPS has no published limit. Four to eight concurrent clones from one address are tolerated. Throttling shows as 429, 5xx, or stalled transfers. | Medium-low | Starting concurrency (4) and the ceiling (8) | AIMD backs off on those signals, and low-speed timeouts catch stalls. A first run would just take longer. | Clone 200 small repos at 4, then 8, in parallel, and watch for errors |
+| G11 | A **fine-grained personal access token** with "Public repositories (read-only)" access and no extra permissions gives 5,000 requests an hour, and works with GraphQL `nodes(ids:)` for up to 100 repos per query. | Medium | The token offer (ADR-008), batched checks of manually added repos | Fall back to classic tokens with no scopes, which carry the same public read access. | Create such a token and call `/rate_limit` and a GraphQL `nodes` query |
+| G12 | Archived repos can't receive pushes until they're unarchived. | High | **Archived repos are checked weekly instead of daily.** Unarchiving changes `pushed_at` or `archived` in the star list. | One extra fetch a day per archived repo | — |
+
+## 3. Git's behaviour (experiment E5)
+
+Owner decision: *"do what is best."* So the design avoids depending on any git behaviour that isn't documented. The remaining assumptions are documented features. They're verified by the phase 2 git fixture suite, which replaces E5 as a separate experiment.
+
+| # | Working assumption | Confidence | How the design uses it |
+|---|---|---|---|
+| K1 | **StarVault always uses its own bundled, pinned git** (the current stable release when implementation starts), on every platform. It never uses the system git. | Decision | One tested version means no version matrix, no macOS install pop-ups, and predictable hardening. A hidden `git_path` override exists for distribution packagers. |
+| K2 | The features needed exist in that version: `GIT_CONFIG_GLOBAL` (2.32+), `update-ref --stdin` transactions (2.27+), `fetch.fsck.<msg>` (2.20+), `worktree repair` (2.29+), `safe.directory` (2.35.2+). | High | — |
+| K3 | `--prune` only touches refs matching the fetch's destination refspec. Forced (`+`) refspecs update moved tags and rewritten branches. | High | The scratch `incoming` namespace observes deletions, rewrites and moved tags (ADR-005). |
+| K4 | Deleting `foo` and creating `foo/bar` in the *same* ref transaction may fail. | Medium | **Not relied on:** promotion always uses two ordered transactions. The first creates preserved refs and applies deletes and updates. The second creates new refs. A crash between them is safe, because the next pass creates the missing refs. |
+| K5 | A killed fetch leaves no partial refs, and its half-downloaded pack is discarded. So progress survives only per completed fetch. | High | Large repos deepen in steps (by date, a year at a time), so an interruption loses at most one step. |
+| K6 | Cloning an empty repo succeeds with a warning. | High | Shown as Safe with the note "This repo is empty on GitHub". |
+| K7 | `fetch.fsck.<msg-id>=ignore` downgrades named legacy problems (such as `badTimezone`, `missingSpaceBeforeDate` and `zeroPaddedFilemode`) while other checks stay fatal, including the security-relevant `.git` path and `.gitmodules` checks. | Medium | Old repos still archive without weakening safety (system design §3.6). |
+| K8 | `safe.directory` is honoured only in global or system config. Repos on exFAT or NTFS external drives can look as if another user owns them. | Medium-high | `GIT_CONFIG_GLOBAL` points to **StarVault's own config file**, which holds the hardening defaults and `safe.directory` for the vault. The user's global config is never read, except for the allowlisted transport keys. |
+| K9 | Unreachable objects are removed only by gc and prune, which StarVault disables (`gc.auto=0`, `gc.pruneExpire=never`). | High | Preserved commits are safe as long as their refs exist. |
+| K10 | Worktrees store absolute paths and need `git worktree repair` after a move. | High | Run after Move vault (system design §3.9). |
+
+## 4. Platform
+
+| # | Working assumption | Confidence | Design depends on it | If it's wrong | Verify later by |
+|---|---|---|---|---|---|
+| P1 | **Wails v3 is ready** for production: tray, multiple windows, hide on close, notifications, and native dialogs on macOS, Windows and Linux. | **Owner-confirmed** | ADR-002 (no fallback stack) | Fill gaps with Go libraries behind the same interfaces, never a different stack | Phase 1 integration checklist (roadmap) |
+| P2 | On Linux the tray uses StatusNotifierItem. KDE, Cinnamon, XFCE (with its plugin) and GNOME with the AppIndicator extension show it. Stock GNOME doesn't. | Medium-high | The no-tray fallback (ADR-001) | The fallback already covers the "no tray" case. | Run on stock Ubuntu, Fedora and KDE |
+| P3 | `modernc.org/sqlite` includes FTS5, and handles 10,000 rows within the 30 ms Find budget. | Medium-high | Find (ADR-004) | Use a trigram table or an in-memory index, behind the same query API | Phase 1 integration checklist |
+| P4 | Linux desktops with GNOME Keyring or KWallet (5.97+) provide Secret Service. Minimal setups often don't. | Medium | Token storage (ADR-008) | Already designed: no plaintext fallback, the token lasts for the session only | Phase 5 Linux test matrix |
+| P5 | Cloud-synced folders can be detected by path:<br>macOS `~/Library/Mobile Documents/` and `~/Library/CloudStorage/`;<br>Windows OneDrive environment variables and known folders;<br>Linux `~/Dropbox`.<br>Network volumes can be detected by filesystem type (smbfs, nfs, cifs, webdav, fuse.sshfs). | Medium | The cloud and network folder warning (system design §5.2) | A missed folder only means a missing warning. The index is local regardless (ADR-004). | E6, during phase 3 |
+| P6 | A bundled git signed with the hardened runtime passes macOS notarisation, as in other apps that bundle git. | Medium-high | Phase 5 packaging | Sign each binary separately, with entitlements | E7, during phase 5 |
+| P7 | Shipping git as a separate executable, with its licence and a source offer, satisfies GPL-2.0 next to StarVault's GPL-3.0. | High | ADR-003 (owner-approved) | — | A licence check before release |
+| P8 | Go handles Windows long paths for absolute paths, and git needs `core.longpaths=true`. | High | Deep repo paths on Windows | — | E7 |
+| P9 | The OS reports metered networks and power saving:<br>macOS: expensive or constrained network path, and Low Power Mode;<br>Windows: network cost and Battery Saver;<br>Linux: NetworkManager's `Metered` property and power-profiles-daemon over D-Bus. | Medium | Deferring big downloads (system design §3.8) | Without a signal, downloads proceed, and Pause still works. | Phase 5 platform matrix |
+
+## 5. Assumptions about users
+
+These are hypotheses about people, not technology. They're listed in [00-idea-brief.md](00-idea-brief.md) (A1–A5) and marked **[hypothesis]** in [01-experience.md](01-experience.md). The main one is that the first repo opens in under 90 seconds. They're verified by watching people use phase 1, in experiment E1 ([04-roadmap.md](04-roadmap.md#3-risks-and-experiments)), not by reasoning.
+
+## 6. Design changes made because of these assumptions
+
+Taking the most probable answers changed four details. Each is reflected in the system design.
+
+1. **Page 1 first, every hour** (G3). New stars arrive within the hour even when the rest of a large list is checked round-robin.
+2. **Budget as if every page costs a request** (G4). 304s become a bonus, not a requirement.
+3. **Git authentication failures trigger the disappearance check** (G8).
+4. **Archived repos are checked weekly** (G12).

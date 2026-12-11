@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>StarVault Screens</title>
+<style>
+  :root {
+    --bg: #ffffff; --side: #f4f4f6; --pane: #fafafb; --text: #1d1d1f; --muted: #6e6e73;
+    --line: #e3e3e8; --accent: #2f6bff; --sel: #e8efff;
+    --safe: #1f8a3b; --upd: #2f6bff; --ok: #b26a00; --err: #c62828; --gone: #7a3fc4;
+    --banner: #fff6e5;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#1c1c1e; --side:#232326; --pane:#202023; --text:#f2f2f7; --muted:#a1a1a8;
+      --line:#38383c; --accent:#5b8cff; --sel:#2a3350; --safe:#4cc96a; --upd:#5b8cff;
+      --ok:#f0a83a; --err:#ff6b6b; --gone:#b58cff; --banner:#3a2f1a; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px 16px 64px; background: var(--side); color: var(--text);
+    font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    font-variant-numeric: tabular-nums; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .intro { color: var(--muted); margin: 0 0 24px; max-width: 760px; }
+  h2.label { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 32px 0 8px; }
+  .win { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; overflow: hidden;
+    max-width: 1100px; box-shadow: 0 1px 2px rgba(0,0,0,.06); }
+  .bar { display:flex; align-items:center; gap:12px; padding:10px 14px; border-bottom:1px solid var(--line); }
+  .dots { display:flex; gap:6px; } .dots i { width:11px; height:11px; border-radius:50%; background:var(--line); display:block; }
+  .find { flex:1; max-width:420px; margin:0 auto; border:1px solid var(--line); border-radius:7px; padding:5px 10px; color:var(--muted); }
+  .btn { border:1px solid var(--line); background:var(--bg); color:var(--text); border-radius:7px; padding:5px 11px; font:inherit; white-space:nowrap; }
+  .btn.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  .grid { display:grid; grid-template-columns: 200px 1fr 300px; min-height: 420px; }
+  .side { background:var(--side); padding:12px 8px; border-right:1px solid var(--line); }
+  .side h3 { font-size:11px; color:var(--muted); text-transform:uppercase; letter-spacing:.05em; margin:12px 8px 4px; }
+  .side a { display:flex; justify-content:space-between; padding:4px 8px; border-radius:6px; color:inherit; text-decoration:none; }
+  .side a.on { background:var(--sel); }
+  .side a span { color:var(--muted); }
+  table { width:100%; border-collapse:collapse; }
+  th { text-align:left; font-weight:500; color:var(--muted); font-size:11px; padding:6px 12px; border-bottom:1px solid var(--line); }
+  td { padding:6px 12px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  tr.sel td { background:var(--sel); }
+  .own { color:var(--muted); }
+  .st { font-weight:500; }
+  .safe{color:var(--safe)} .upd{color:var(--upd)} .ok{color:var(--ok)} .err{color:var(--err)} .gone{color:var(--gone)}
+  .prog { height:3px; background:var(--line); border-radius:2px; margin-top:3px; width:140px; }
+  .prog b { display:block; height:3px; width:41%; background:var(--upd); border-radius:2px; }
+  .pane { background:var(--pane); border-left:1px solid var(--line); padding:16px; }
+  .pane h4 { font-size:20px; margin:0 0 2px; font-weight:600; }
+  .pane .desc { color:var(--muted); margin:0 0 12px; }
+  .pane dl { display:grid; grid-template-columns: 90px 1fr; gap:4px 8px; margin:12px 0; }
+  .pane dt { color:var(--muted); } .pane dd { margin:0; }
+  .hint { margin:8px 0 0; padding:6px 10px; border-radius:7px; background:var(--sel); }
+  .pane .acts { display:flex; flex-direction:column; gap:6px; margin:12px 0; }
+  .sentence { padding:8px 10px; border-radius:7px; background:var(--bg); border:1px solid var(--line); }
+  .foot { padding:7px 14px; border-top:1px solid var(--line); color:var(--muted); background:var(--side); }
+  .banner { background:var(--banner); padding:8px 14px; border-bottom:1px solid var(--line); display:flex; gap:12px; align-items:center; }
+  .welcome { display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; padding:72px 24px; gap:14px; }
+  .welcome .promise { color:var(--muted); font-size:15px; max-width:520px; margin:0; }
+  .welcome .q { font-size:28px; font-weight:600; margin:0; }
+  .welcome input { font:inherit; font-size:16px; width:min(360px, 100%); padding:9px 12px; border:1px solid var(--accent); border-radius:8px; background:var(--bg); color:var(--text); }
+  .who { display:flex; align-items:center; gap:10px; }
+  .avatar { width:32px; height:32px; border-radius:50%; background:linear-gradient(135deg,#8aa8ff,#c79bff); }
+  .folder { color:var(--muted); }
+  .folder b { color:var(--text); }
+  @media (max-width: 860px) {
+    .grid { grid-template-columns: 1fr; }
+    .side, .pane { border:0; border-bottom:1px solid var(--line); }
+    td:nth-child(4), th:nth-child(4) { display:none; }
+  }
+</style>
+</head>
+<body>
+<h1>StarVault: key screens (static mock-up)</h1>
+<p class="intro">These screens illustrate the redesign in <code>docs/redesign/02-product-spec.md</code>. They show layout, wording and hierarchy only. The data is invented and the screens aren't interactive.</p>
+
+<h2 class="label">1 · First run</h2>
+<div class="win">
+  <div class="bar"><div class="dots"><i></i><i></i><i></i></div></div>
+  <div class="welcome">
+    <p class="promise">A copy of every repo you've starred, on your own disk, kept up to date, and kept even if GitHub loses it.</p>
+    <p class="q">Whose stars should StarVault keep?</p>
+    <input value="maya-dev" aria-label="GitHub username">
+    <div class="who"><div class="avatar" aria-hidden="true"></div><div><b>Maya Chen</b> · @maya-dev · <b>1,284</b> starred repos</div></div>
+    <div class="folder">Kept in <b>~/StarVault</b> · 212 GB free · <a href="#">Change…</a> · <a href="#">I already have a vault…</a></div>
+    <div class="folder">About <b>41 GB</b>: 1,274 repos with full history, 9 large ones as current version only (kept if deleted, not if rewritten), 1 very large one waits for your OK.</div>
+    <button class="btn primary">Start keeping my stars</button>
+    <div class="folder">No account needed. StarVault only reads public information from GitHub and sends nothing anywhere else.</div>
+  </div>
+</div>
+
+<h2 class="label">2 · Library, minutes later (first downloads in progress)</h2>
+<div class="win">
+  <div class="bar"><div class="dots"><i></i><i></i><i></i></div><div class="find">⌕ Find in vault</div><button class="btn">+ Add ▾</button></div>
+  <div class="banner">9 large repos are kept as current version only (today's files, without past commits), to save about 60 GB. They're kept if deleted from GitHub, but not if their history is rewritten. <a href="#">See which</a> · <a href="#">Get full history</a></div>
+  <div class="grid">
+    <nav class="side" aria-label="Sidebar">
+      <h3>Library</h3><a class="on" href="#">All repos <span>1,284</span></a><a href="#">Needs your OK <span>1</span></a>
+      <h3>Stars from</h3><a href="#">@maya-dev <span>1,284</span></a>
+    </nav>
+    <div>
+      <table>
+        <thead><tr><th>Name</th><th>Status</th><th>Updated</th><th>Size</th></tr></thead>
+        <tbody>
+          <tr class="sel"><td><span class="own">charmbracelet/</span>bubbletea</td><td class="st safe">✓ Safe</td><td>just now</td><td>38 MB</td></tr>
+          <tr><td><span class="own">maya-dev/</span>dotfiles</td><td class="st safe">✓ Safe</td><td>just now</td><td>2 MB</td></tr>
+          <tr><td><span class="own">rust-lang/</span>rust<div class="prog"><b></b></div></td><td class="st upd">↻ Updating</td><td>—</td><td>≈ 2.1 GB</td></tr>
+          <tr><td><span class="own">torvalds/</span>linux <span class="own">· current version only</span></td><td class="st upd">↻ Updating</td><td>—</td><td>≈ 5.4 GB</td></tr>
+          <tr><td><span class="own">big-lab/</span>dataset</td><td class="st ok">◇ Needs your OK</td><td>—</td><td>≈ 31 GB</td></tr>
+          <tr><td><span class="own">spf13/</span>cobra</td><td class="st upd">↻ Updating</td><td>—</td><td>≈ 4 MB</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <aside class="pane" aria-label="Details">
+      <h4>bubbletea</h4>
+      <p class="desc">charmbracelet · A powerful little TUI framework</p>
+      <div class="sentence"><span class="safe">✓ Safe</span>. Updated just now, full history.</div>
+      <p class="hint">Try it: press Return to open bubbletea in your editor.</p>
+      <dl><dt>Size</dt><dd>38 MB on disk</dd><dt>Branch</dt><dd>main</dd><dt>Language</dt><dd>Go</dd><dt>From</dt><dd>@maya-dev · starred 2023</dd></dl>
+      <div class="acts"><button class="btn primary">Open in Editor</button><button class="btn">Show in Finder</button></div>
+    </aside>
+  </div>
+  <div class="foot">37 of 1,284 safe · downloading 4 · about 25 minutes left · You can close this window. StarVault keeps working from the menu bar.</div>
+</div>
+
+<h2 class="label">3 · Months later: an original disappears</h2>
+<div class="win">
+  <div class="bar"><div class="dots"><i></i><i></i><i></i></div><div class="find">⌕ Find in vault</div><button class="btn">+ Add ▾</button></div>
+  <div class="grid">
+    <nav class="side" aria-label="Sidebar">
+      <h3>Library</h3><a href="#">All repos <span>1,487</span></a><a class="on" href="#">Gone from GitHub <span>1</span></a>
+      <h3>Stars from</h3><a href="#">@maya-dev <span>1,301</span></a><a href="#">@sam-ops <span>312</span></a>
+      <h3>Added by you</h3><a href="#">Your repos <span>3</span></a>
+    </nav>
+    <div>
+      <table>
+        <thead><tr><th>Name</th><th>Status</th><th>Updated</th><th>Size</th></tr></thead>
+        <tbody><tr class="sel"><td><span class="own">toolsmith/</span>fastjson</td><td class="st gone">⌂ Gone from GitHub</td><td>2 days ago</td><td>11 MB</td></tr></tbody>
+      </table>
+    </div>
+    <aside class="pane" aria-label="Details">
+      <h4>fastjson</h4>
+      <p class="desc">toolsmith · Fast JSON parsing for Go</p>
+      <div class="sentence"><span class="gone">⌂ Gone from GitHub</span> since today 07:40. GitHub is blocking access to it (legal request). Your copy is safe: full history, last updated 2 days ago. StarVault will never change or remove it, and it will ask before you remove it.</div>
+      <dl><dt>Size</dt><dd>11 MB on disk</dd><dt>Preserved</dt><dd>Whole repo as of 8 Dec</dd><dt>From</dt><dd>@maya-dev · starred 2021</dd></dl>
+      <div class="acts"><button class="btn primary">Open in Editor</button><button class="btn">Show in Finder</button></div>
+    </aside>
+  </div>
+  <div class="foot">1,487 repos · 47.9 GB · all safe except 1 · checked 9 min ago</div>
+</div>
+</body>
+</html>

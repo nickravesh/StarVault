@@ -1,0 +1,203 @@
+package main
+
+// Onboarding probe: exercises real code paths against temp dirs. Lives only in the scratch copy.
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"starvault/internal/config"
+	"starvault/internal/database"
+	"starvault/internal/engine"
+)
+
+const upsert = `
+INSERT INTO repositories (github_id, name, url, local_path, size_kb, status)
+VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT(name) DO UPDATE SET
+	size_kb = excluded.size_kb,
+	status = CASE WHEN status = 'pending' OR status = 'skipped' THEN excluded.status ELSE status END
+`
+
+func TestConfigDefaults(t *testing.T) {
+	d := t.TempDir()
+	m, _ := config.NewManager(d)
+	b, _ := os.ReadFile(filepath.Join(d, "config.json"))
+	fmt.Printf("A1 fresh config.json:\n%s\n", b)
+	fmt.Printf("A1 MaxAutoDownloadSize=%d => sizeLimitKB=%d\n", m.Settings.MaxAutoDownloadSize, m.Settings.MaxAutoDownloadSize*1024)
+
+	var s config.Settings
+	err := json.Unmarshal([]byte(`{"max_workers":null,"max_auto_download_size":null}`), &s)
+	fmt.Printf("A2 null->int: err=%v max_workers=%d size=%d\n", err, s.MaxWorkers, s.MaxAutoDownloadSize)
+
+	// corrupt config
+	d2 := t.TempDir()
+	os.WriteFile(filepath.Join(d2, "config.json"), []byte("{not json"), 0644)
+	m2, err := config.NewManager(d2)
+	fmt.Printf("A3 corrupt config: err=%v workers=%d onboarded=%v\n", err, m2.Settings.MaxWorkers, m2.Settings.HasOnboarded)
+	// partial config
+	d3 := t.TempDir()
+	os.WriteFile(filepath.Join(d3, "config.json"), []byte(`{"root_path":"/x"}`), 0644)
+	m3, _ := config.NewManager(d3)
+	fmt.Printf("A4 partial config: workers=%d size=%d theme=%q\n", m3.Settings.MaxWorkers, m3.Settings.MaxAutoDownloadSize, m3.Settings.Theme)
+}
+
+func newApp(t *testing.T, workers int) (*App, *database.Service, string) {
+	d := t.TempDir()
+	db, err := database.NewService(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ := config.NewManager(d)
+	cfg.Settings.RootPath = filepath.Join(d, "vault")
+	p := engine.NewPool(db, workers)
+	return NewApp(db, p, cfg), db, d
+}
+
+func TestUpsertAndReadBack(t *testing.T) {
+	a, db, _ := newApp(t, 0)
+	root := a.config.Settings.RootPath
+	// first metadata pass, limit 1MB (1024KB)
+	rows := []struct {
+		id   int
+		name string
+		kb   int
+	}{{1, "o/small", 10}, {2, "o/big", 5000}, {3, "o/mid", 900}}
+	for _, r := range rows {
+		st := "pending"
+		if r.kb > 1024 {
+			st = "skipped"
+		}
+		_, err := db.Exec(upsert, r.id, r.name, "u", filepath.Join(root, r.name), r.kb, st)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	db.UpdateRepoStatus(1, "synced")
+	db.UpdateRepoStatus(3, "error")
+	// second pass with root changed and limit raised to unlimited
+	for _, r := range rows {
+		db.Exec(upsert, r.id, r.name, "u2", "/NEW/"+r.name, r.kb+1, "pending")
+	}
+	b, _ := json.Marshal(a.GetRepos())
+	fmt.Printf("B1 GetRepos JSON: %s\n", b)
+	r, _ := db.Query("SELECT id,name,url,local_path,status,size_kb,last_sync FROM repositories")
+	for r.Next() {
+		var id, kb int
+		var n, u, lp, st string
+		var ls *string
+		r.Scan(&id, &n, &u, &lp, &st, &kb, &ls)
+		lsv := "NULL"
+		if ls != nil {
+			lsv = *ls
+		}
+		fmt.Printf("B2 row %d %s url=%s lp=%s st=%s kb=%d last_sync=%s\n", id, n, u, lp, st, kb, lsv)
+	}
+	r.Close()
+	fmt.Printf("B3 stats: %+v\n", a.GetVaultStats())
+	fmt.Printf("B4 AddTestRepos x2: %s / %s\n", a.AddTestRepos(), a.AddTestRepos())
+	var c int
+	q, _ := db.Query("SELECT COUNT(*) FROM repositories WHERE github_id IS NULL")
+	q.Next()
+	q.Scan(&c)
+	q.Close()
+	fmt.Printf("B5 test repos rows=%d\n", c)
+}
+
+func TestDuplicateJobs(t *testing.T) {
+	a, db, _ := newApp(t, 0) // pool never started -> nothing drains the queue
+	for i := 0; i < 3; i++ {
+		db.Exec(upsert, i, fmt.Sprintf("o/r%d", i), "u", "/p", 1, "pending")
+	}
+	fmt.Println("C1", a.StartSync())
+	fmt.Println("C2", a.StartSync())
+	fmt.Println("C3", a.DownloadRepositories([]int{1}))
+	fmt.Printf("C4 queued jobs=%d (3 pending repos)\n", len(a.pool.JobQueue))
+	a.config.Settings.RootPath = ""
+	fmt.Println("C5", a.StartSync())
+	fmt.Println("C6", a.DownloadRepositories([]int{}))
+}
+
+func TestZeroWorkersBlocks(t *testing.T) {
+	a, db, _ := newApp(t, 0)
+	a.pool.Start()
+	for i := 0; i < 1001; i++ {
+		db.Exec(upsert, i, fmt.Sprintf("o/r%d", i), "u", "/p", 1, "pending")
+	}
+	done := make(chan string)
+	go func() { done <- a.StartSync() }()
+	select {
+	case s := <-done:
+		fmt.Println("D1 returned:", s)
+	case <-time.After(3 * time.Second):
+		fmt.Printf("D1 StartSync still blocked after 3s with MaxWorkers=0, queue len=%d\n", len(a.pool.JobQueue))
+	}
+}
+
+func git(t *testing.T, dir string, args ...string) {
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=p", "GIT_AUTHOR_EMAIL=p@x", "GIT_COMMITTER_NAME=p", "GIT_COMMITTER_EMAIL=p@x", "GIT_CONFIG_GLOBAL=/dev/null")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v %s", args, err, out)
+	}
+}
+
+func TestPoolCloneAndPull(t *testing.T) {
+	a, db, d := newApp(t, 2)
+	var events []string
+	a.pool.EventEmitter = func(n string, data interface{}) { events = append(events, fmt.Sprintf("%s %v", n, data)) }
+	a.pool.Start()
+
+	src := filepath.Join(d, "src")
+	os.MkdirAll(src, 0755)
+	git(t, src, "init", "-q", "-b", "main")
+	os.WriteFile(filepath.Join(src, "a.txt"), []byte("1"), 0644)
+	git(t, src, "add", ".")
+	git(t, src, "commit", "-q", "-m", "c1")
+
+	root := a.config.Settings.RootPath
+	db.Exec(upsert, 1, "o/good", src, filepath.Join(root, "o/good"), 1, "pending")
+	db.Exec(upsert, 2, "o/bad", filepath.Join(d, "nope"), filepath.Join(root, "o/bad"), 1, "pending")
+	fmt.Println("E1", a.StartSync())
+	time.Sleep(3 * time.Second)
+	b, _ := json.Marshal(a.GetRepos())
+	fmt.Printf("E2 after first sync: %s\n", b)
+	_, err := os.Stat(filepath.Join(root, "o/bad"))
+	fmt.Printf("E3 failed clone dir exists? %v\n", err == nil)
+	_, err = os.Stat(filepath.Join(root, "o/good/a.txt"))
+	fmt.Printf("E4 cloned file exists? %v\n", err == nil)
+
+	// upstream moves on; re-sync the good repo via the manual path
+	os.WriteFile(filepath.Join(src, "b.txt"), []byte("2"), 0644)
+	git(t, src, "add", ".")
+	git(t, src, "commit", "-q", "-m", "c2")
+	fmt.Println("E5 StartSync with nothing pending:", a.StartSync())
+	fmt.Println("E6", a.DownloadRepositories([]int{1, 2}))
+	time.Sleep(3 * time.Second)
+	_, err = os.Stat(filepath.Join(root, "o/good/b.txt"))
+	fmt.Printf("E7 pulled new file exists? %v\n", err == nil)
+	b, _ = json.Marshal(a.GetRepos())
+	fmt.Printf("E8 after resync: %s\n", b)
+	for _, e := range events {
+		fmt.Println("E9 event:", e)
+	}
+}
+
+func TestOldSchemaWithoutUnique(t *testing.T) {
+	d := t.TempDir()
+	cmd := exec.Command("sqlite3", filepath.Join(d, "starvault.db"),
+		"CREATE TABLE repositories (id INTEGER PRIMARY KEY AUTOINCREMENT, github_id INTEGER, name TEXT, url TEXT, local_path TEXT, status TEXT DEFAULT 'pending', size_kb INTEGER DEFAULT 0, last_sync DATETIME);")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatal(err, string(out))
+	}
+	db, err := database.NewService(d)
+	fmt.Printf("F1 NewService on pre-UNIQUE schema err=%v\n", err)
+	_, err = db.Exec(upsert, 1, "o/x", "u", "/p", 1, "pending")
+	fmt.Printf("F2 upsert err=%v\n", err)
+}

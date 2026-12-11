@@ -1,0 +1,411 @@
+package vault
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"starvault/core/domain"
+	"starvault/core/index"
+)
+
+// vaultFormat is the version of vault.json this build writes.
+const vaultFormat = 1
+
+// vaultFile is .starvault/vault.json: what the vault folder says about
+// itself, so it can be understood without the index (system design §3.3).
+type vaultFile struct {
+	Format     int          `json:"format"`
+	ID         string       `json:"id"`
+	CreatedAt  time.Time    `json:"createdAt"`
+	Sources    []fileSource `json:"sources"`
+	Thresholds struct {
+		FullHistoryMaxKB int64 `json:"fullHistoryMaxKb"`
+		CurrentOnlyMaxKB int64 `json:"currentOnlyMaxKb"`
+	} `json:"thresholds"`
+}
+
+type fileSource struct {
+	Kind         domain.SourceKind `json:"kind"`
+	Login        string            `json:"login,omitempty"`
+	GitHubUserID int64             `json:"githubUserId,omitempty"`
+}
+
+// settings is StarVault's own small settings file, in the data folder.
+type settings struct {
+	LastVault string `json:"lastVault"`
+}
+
+// VaultInfo describes the open vault.
+type VaultInfo struct {
+	ID      string         `json:"id"`
+	Path    string         `json:"path"`
+	Name    string         `json:"name"`
+	Sources []index.Source `json:"sources"`
+}
+
+// openVault is a vault in use: its index, engines and running work.
+type openVault struct {
+	s    *Service
+	path string
+	file vaultFile
+	db   *index.DB
+	git  Git
+	disk Disk
+
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+	wake   chan struct{}
+
+	mu           sync.Mutex
+	problem      *domain.Problem // vault-scope, shown once in the summary line
+	listings     map[int64]*ListingState
+	active       map[int64]context.CancelFunc
+	attempts     map[int64]int
+	diskNeed     map[int64]int64
+	offlineUntil time.Time
+}
+
+func (s *Service) settingsPath() string { return filepath.Join(s.cfg.DataDir, "settings.json") }
+
+func (s *Service) readSettings() settings {
+	var st settings
+	b, err := os.ReadFile(s.settingsPath())
+	if err == nil {
+		_ = json.Unmarshal(b, &st)
+	}
+	return st
+}
+
+func (s *Service) writeSettings(st settings) error {
+	if err := os.MkdirAll(s.cfg.DataDir, 0o700); err != nil {
+		return err
+	}
+	b, _ := json.MarshalIndent(st, "", "  ")
+	return writeFileAtomic(s.settingsPath(), b, 0o600)
+}
+
+// ignorable files don't make a folder "not empty".
+var ignorable = map[string]bool{".DS_Store": true, "Thumbs.db": true, "desktop.ini": true, ".localized": true}
+
+// validateVaultPath checks a candidate vault folder. It returns the cleaned
+// absolute path. A folder that already holds a vault is accepted.
+func validateVaultPath(input, dataDir string) (string, *domain.Problem) {
+	bad := func(sentence string) (string, *domain.Problem) {
+		return "", domain.NewProblem(domain.CodeInvalidPath, domain.ScopeInput, sentence, input)
+	}
+	p := strings.TrimSpace(input)
+	if p == "" {
+		return bad("Choose a folder for your vault.")
+	}
+	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return bad("StarVault couldn't find your home folder.")
+		}
+		p = filepath.Join(home, p[1:])
+	}
+	if !filepath.IsAbs(p) {
+		return bad("Choose a full folder path, like ~/StarVault.")
+	}
+	p = filepath.Clean(p)
+	home, _ := os.UserHomeDir()
+	if p == filepath.VolumeName(p)+string(filepath.Separator) || p == home {
+		return bad("Choose a folder of its own, not your whole disk or home folder.")
+	}
+	if dataDir != "" && (p == dataDir || strings.HasPrefix(p, dataDir+string(filepath.Separator))) {
+		return bad("That folder is StarVault's own data folder. Choose another.")
+	}
+	for _, sys := range systemDirs() {
+		if p == sys || strings.HasPrefix(p, sys+string(filepath.Separator)) {
+			return bad("That's a system folder. Choose a folder in your home folder or on another drive.")
+		}
+	}
+	st, err := os.Stat(p)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return p, nil
+	case err != nil:
+		return bad("StarVault can't use that folder: " + err.Error())
+	case !st.IsDir():
+		return bad("That's a file, not a folder.")
+	}
+	if _, err := os.Stat(filepath.Join(p, ".starvault", "vault.json")); err == nil {
+		return p, nil
+	}
+	entries, err := os.ReadDir(p)
+	if err != nil {
+		return bad("StarVault can't read that folder: " + err.Error())
+	}
+	for _, e := range entries {
+		if !ignorable[e.Name()] {
+			return bad("This folder already has files in it. Choose an empty folder, or a new one.")
+		}
+	}
+	return p, nil
+}
+
+func systemDirs() []string {
+	switch runtime.GOOS {
+	case "windows":
+		root := os.Getenv("SystemRoot")
+		if root == "" {
+			root = `C:\Windows`
+		}
+		return []string{root, os.Getenv("ProgramFiles"), os.Getenv("ProgramFiles(x86)")}
+	case "darwin":
+		return []string{"/System", "/usr", "/bin", "/sbin", "/etc", "/private/etc", "/Library", "/Applications"}
+	default:
+		return []string{"/usr", "/bin", "/sbin", "/etc", "/boot", "/proc", "/sys", "/dev", "/lib", "/lib64", "/opt"}
+	}
+}
+
+// CreateVault creates a vault at path that keeps login's stars, and starts
+// downloading. If path already holds a vault, it's opened instead.
+func (s *Service) CreateVault(ctx context.Context, path, login string) (VaultInfo, *domain.Problem) {
+	if s.HasVault() {
+		return VaultInfo{}, domain.NewProblem(domain.CodeVaultExists, domain.ScopeVault, "A vault is already open.", "")
+	}
+	clean, prob := validateVaultPath(path, s.cfg.DataDir)
+	if prob != nil {
+		return VaultInfo{}, prob
+	}
+	profile, prob := s.cfg.GitHub.LookupProfile(ctx, login)
+	if prob != nil {
+		return VaultInfo{}, prob
+	}
+	if _, err := os.Stat(filepath.Join(clean, ".starvault", "vault.json")); err == nil {
+		s.takePages(profile.Login)
+		return s.openAt(ctx, clean, &profile)
+	}
+	for _, d := range []string{clean, filepath.Join(clean, ".starvault", "staging")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			return VaultInfo{}, domain.NewProblem(domain.CodeInvalidPath, domain.ScopeInput, "StarVault couldn't create that folder.", err.Error())
+		}
+	}
+	vf := vaultFile{Format: vaultFormat, ID: newID(), CreatedAt: s.cfg.Now().UTC(),
+		Sources: []fileSource{{Kind: domain.SourceStars, Login: profile.Login, GitHubUserID: profile.ID}}}
+	vf.Thresholds.FullHistoryMaxKB = domain.FullHistoryMaxKB
+	vf.Thresholds.CurrentOnlyMaxKB = domain.CurrentOnlyMaxKB
+	if err := writeVaultFile(clean, vf); err != nil {
+		return VaultInfo{}, domain.Internal(err)
+	}
+	_ = os.WriteFile(filepath.Join(clean, ".starvault", "README.txt"), []byte(readme), 0o644)
+
+	db, err := index.Open(s.indexFor(vf.ID))
+	if err != nil {
+		return VaultInfo{}, domain.Internal(err)
+	}
+	now := s.cfg.Now()
+	src, err := db.EnsureStarSource(ctx, profile.ID, profile.Login, now)
+	if err != nil {
+		db.Close()
+		return VaultInfo{}, domain.Internal(err)
+	}
+	_ = db.AddActivity(ctx, "vaultCreated", 0, src.ID, map[string]any{"path": clean}, now)
+	// Reuse what the welcome screen already fetched.
+	pages := s.takePages(profile.Login)
+	complete := false
+	for i, sp := range pages {
+		if _, _, err := db.UpsertStars(ctx, src.ID, sp.Repos, now); err != nil {
+			db.Close()
+			return VaultInfo{}, domain.Internal(err)
+		}
+		_ = db.SetPageETag(ctx, src.ID, i+1, sp.ETag)
+		if len(sp.Repos) < domain.StarsPerPage || (sp.LastPage > 0 && i+1 >= sp.LastPage) {
+			complete = true
+		}
+	}
+	if complete {
+		_, _ = db.MarkListingComplete(ctx, src.ID, now)
+	}
+	if err := s.writeSettings(settings{LastVault: clean}); err != nil {
+		db.Close()
+		return VaultInfo{}, domain.Internal(err)
+	}
+	return s.start(ctx, clean, vf, db, map[int64]int{src.ID: len(pages) + 1})
+}
+
+// OpenLastVault reopens the vault used last time. With no vault yet, it
+// returns a vault.none problem, and the UI shows the welcome screen.
+func (s *Service) OpenLastVault(ctx context.Context) (VaultInfo, *domain.Problem) {
+	if s.HasVault() {
+		return s.VaultInfo(ctx)
+	}
+	st := s.readSettings()
+	if st.LastVault == "" {
+		return VaultInfo{}, domain.NewProblem(domain.CodeNoVault, domain.ScopeVault, "No vault yet.", "")
+	}
+	return s.openAt(ctx, st.LastVault, nil)
+}
+
+// openAt opens an existing vault folder.
+func (s *Service) openAt(ctx context.Context, path string, add *domain.Profile) (VaultInfo, *domain.Problem) {
+	b, err := os.ReadFile(filepath.Join(path, ".starvault", "vault.json"))
+	if err != nil {
+		p := domain.NewProblem(domain.CodeVaultMissing, domain.ScopeVault,
+			fmt.Sprintf("StarVault can't find your vault at %s. If it's on a drive, connect it.", path), err.Error())
+		p.Retry = domain.Retry{Kind: "user"}
+		p.Actions = []string{"tryAgain", "chooseAnother"}
+		return VaultInfo{}, p
+	}
+	var vf vaultFile
+	if err := json.Unmarshal(b, &vf); err != nil || vf.ID == "" {
+		return VaultInfo{}, domain.NewProblem(domain.CodeVaultMissing, domain.ScopeVault, "The vault's settings file is damaged.", fmt.Sprint(err))
+	}
+	if vf.Format > vaultFormat {
+		return VaultInfo{}, domain.NewProblem(domain.CodeVaultNewer, domain.ScopeVault, "This vault was used by a newer StarVault. Update the app to open it.", fmt.Sprintf("format %d", vf.Format))
+	}
+	db, err := index.Open(s.indexFor(vf.ID))
+	if errors.Is(err, index.ErrNewerFormat) {
+		return VaultInfo{}, domain.NewProblem(domain.CodeVaultNewer, domain.ScopeVault, "This vault was used by a newer StarVault. Update the app to open it.", err.Error())
+	}
+	if err != nil {
+		return VaultInfo{}, domain.Internal(err)
+	}
+	now := s.cfg.Now()
+	if add != nil {
+		if _, err := db.EnsureStarSource(ctx, add.ID, add.Login, now); err != nil {
+			db.Close()
+			return VaultInfo{}, domain.Internal(err)
+		}
+	}
+	// Whatever was running when StarVault stopped is recomputed from facts.
+	if _, err := db.ClearOperations(ctx); err != nil {
+		db.Close()
+		return VaultInfo{}, domain.Internal(err)
+	}
+	// Disk holds are retried once per launch.
+	_, _, _ = db.ReleaseHolds(ctx, domain.HoldDisk)
+	sweepStaging(path)
+	_ = s.writeSettings(settings{LastVault: path})
+	resume := map[int64]int{}
+	srcs, err := db.Sources(ctx)
+	if err != nil {
+		db.Close()
+		return VaultInfo{}, domain.Internal(err)
+	}
+	for _, src := range srcs {
+		if src.Kind == domain.SourceStars && src.LastCompleteListingAt.IsZero() {
+			resume[src.ID] = 1 // stored ETags make already-read pages cheap
+		}
+	}
+	return s.start(ctx, path, vf, db, resume)
+}
+
+// start makes a vault the open one and starts its work. resume maps
+// sources whose star list is incomplete to the page to continue from.
+func (s *Service) start(ctx context.Context, path string, vf vaultFile, db *index.DB, resume map[int64]int) (VaultInfo, *domain.Problem) {
+	git, err := s.cfg.NewGit(path)
+	if err != nil {
+		db.Close()
+		var p *domain.Problem
+		if errors.As(err, &p) {
+			return VaultInfo{}, p
+		}
+		return VaultInfo{}, domain.NewProblem(domain.CodeGitMissing, domain.ScopeVault, "StarVault couldn't start its git.", err.Error())
+	}
+	vctx, cancel := context.WithCancel(context.Background())
+	v := &openVault{s: s, path: path, file: vf, db: db, git: git, disk: s.cfg.NewDisk(path),
+		ctx: vctx, cancel: cancel, wake: make(chan struct{}, 1),
+		listings: map[int64]*ListingState{}, active: map[int64]context.CancelFunc{},
+		attempts: map[int64]int{}, diskNeed: map[int64]int64{}}
+	s.mu.Lock()
+	if s.v != nil || s.closed {
+		s.mu.Unlock()
+		cancel()
+		db.Close()
+		return VaultInfo{}, domain.NewProblem(domain.CodeVaultExists, domain.ScopeVault, "A vault is already open.", "")
+	}
+	s.v = v
+	s.mu.Unlock()
+
+	srcs, _ := db.Sources(ctx)
+	for _, src := range srcs {
+		if page, ok := resume[src.ID]; ok {
+			v.listings[src.ID] = &ListingState{SourceID: src.ID, Login: src.Login, PagesDone: page - 1}
+			v.wg.Add(1)
+			go v.listSource(src, page)
+		}
+	}
+	v.wg.Add(1)
+	go v.schedule()
+	rev, _ := db.Revision(ctx)
+	s.changed(rev)
+	return s.VaultInfo(ctx)
+}
+
+// VaultInfo describes the open vault.
+func (s *Service) VaultInfo(ctx context.Context) (VaultInfo, *domain.Problem) {
+	v, prob := s.vault()
+	if prob != nil {
+		return VaultInfo{}, prob
+	}
+	srcs, err := v.db.Sources(ctx)
+	if err != nil {
+		return VaultInfo{}, domain.Internal(err)
+	}
+	if srcs == nil {
+		srcs = []index.Source{}
+	}
+	return VaultInfo{ID: v.file.ID, Path: v.path, Name: filepath.Base(v.path), Sources: srcs}, nil
+}
+
+// close stops the vault's work and closes its index.
+func (v *openVault) close() error {
+	v.cancel()
+	v.wg.Wait()
+	return v.db.Close()
+}
+
+// sweepStaging removes downloads that were in progress when StarVault
+// stopped (brief lesson 10). Nothing outside staging is touched.
+func sweepStaging(vaultPath string) {
+	dir := filepath.Join(vaultPath, ".starvault", "staging")
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		_ = os.RemoveAll(filepath.Join(dir, e.Name()))
+	}
+	_ = os.MkdirAll(dir, 0o755)
+}
+
+func writeVaultFile(path string, vf vaultFile) error {
+	b, err := json.MarshalIndent(vf, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(filepath.Join(path, ".starvault", "vault.json"), b, 0o644)
+}
+
+func writeFileAtomic(path string, b []byte, mode os.FileMode) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, mode); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func newID() string {
+	var b [12]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+const readme = `This folder is StarVault's own data for this vault.
+
+- vault.json describes the vault.
+- staging/ holds downloads in progress. It's emptied when StarVault starts.
+
+Your repos are the ordinary git folders next to this one. They work with
+any git tool. Please don't edit the files in this folder by hand.
+`

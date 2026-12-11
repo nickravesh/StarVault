@@ -1,0 +1,167 @@
+package vault
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"starvault/core/diskguard"
+	"starvault/core/domain"
+	"starvault/core/github"
+)
+
+// Estimate is the welcome screen's space breakdown, filled in as the star
+// list arrives (spec §3.1).
+type Estimate struct {
+	Login      string                `json:"login"`
+	Stars      int                   `json:"stars"` // from the profile; -1 if unknown
+	PagesDone  int                   `json:"pagesDone"`
+	PagesTotal int                   `json:"pagesTotal"` // 0 until known
+	Done       bool                  `json:"done"`
+	Breakdown  domain.SpaceBreakdown `json:"breakdown"`
+	Problem    *domain.Problem       `json:"problem,omitempty"`
+}
+
+// estimate fetches a star list ahead of vault creation. Its pages are
+// reused by CreateVault, so nothing is fetched twice.
+type estimate struct {
+	mu     sync.Mutex
+	state  Estimate
+	pages  []github.StarPage
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+// LookupProfile finds a GitHub user for the welcome screen, then starts
+// reading their star list in the background to estimate the space needed.
+func (s *Service) LookupProfile(ctx context.Context, input string) (domain.Profile, *domain.Problem) {
+	p, prob := s.cfg.GitHub.LookupProfile(ctx, input)
+	if prob != nil {
+		return p, prob
+	}
+	s.startEstimate(p)
+	return p, nil
+}
+
+func (s *Service) startEstimate(p domain.Profile) *estimate {
+	key := strings.ToLower(p.Login)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if e, ok := s.ests[key]; ok {
+		e.mu.Lock()
+		failed := e.state.Problem != nil && !e.state.Done
+		e.mu.Unlock()
+		if !failed {
+			return e
+		}
+		e.cancel()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	e := &estimate{state: Estimate{Login: p.Login, Stars: p.Stars}, cancel: cancel, done: make(chan struct{})}
+	s.ests[key] = e
+	go s.runEstimate(ctx, e)
+	return e
+}
+
+func (s *Service) runEstimate(ctx context.Context, e *estimate) {
+	defer close(e.done)
+	for page := 1; ; page++ {
+		sp, prob := s.cfg.GitHub.Stars(ctx, e.state.Login, page, "")
+		e.mu.Lock()
+		if prob != nil {
+			e.state.Problem = prob
+			e.mu.Unlock()
+			s.emit(Event{Change: &Change{Estimate: e.state.Login}})
+			return
+		}
+		e.pages = append(e.pages, sp)
+		e.state.PagesDone = page
+		if sp.LastPage > 0 {
+			e.state.PagesTotal = sp.LastPage
+		} else if e.state.PagesTotal < page {
+			e.state.PagesTotal = page
+		}
+		for _, r := range sp.Repos {
+			e.state.Breakdown.Add(r.SizeKB)
+		}
+		last := len(sp.Repos) < domain.StarsPerPage || (sp.LastPage > 0 && page >= sp.LastPage)
+		if last {
+			e.state.Done = true
+			e.state.PagesTotal = page
+		}
+		e.mu.Unlock()
+		s.emit(Event{Change: &Change{Estimate: e.state.Login}})
+		if last || ctx.Err() != nil {
+			return
+		}
+	}
+}
+
+// Estimate returns the current estimate for a login, or a problem if no
+// lookup started one.
+func (s *Service) Estimate(login string) (Estimate, *domain.Problem) {
+	s.mu.Lock()
+	e, ok := s.ests[strings.ToLower(strings.TrimPrefix(strings.TrimSpace(login), "@"))]
+	s.mu.Unlock()
+	if !ok {
+		return Estimate{}, domain.NewProblem(domain.CodeInvalidLogin, domain.ScopeInput, "Look up a GitHub user first.", login)
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.state, nil
+}
+
+// takePages hands the fetched pages to CreateVault and stops the estimate.
+func (s *Service) takePages(login string) []github.StarPage {
+	s.mu.Lock()
+	e, ok := s.ests[strings.ToLower(login)]
+	delete(s.ests, strings.ToLower(login))
+	s.mu.Unlock()
+	if !ok {
+		return nil
+	}
+	e.cancel()
+	<-e.done
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.pages
+}
+
+// FolderSpace is what the welcome screen says about a candidate folder.
+type FolderSpace struct {
+	Path   string `json:"path"`
+	Free   int64  `json:"free"`
+	Total  int64  `json:"total"`
+	Margin int64  `json:"margin"`
+	// Problem is set when the folder can't be used, with the reason.
+	Problem *domain.Problem `json:"problem,omitempty"`
+}
+
+// CheckFolder validates a candidate vault folder and reports the space on
+// its volume.
+func (s *Service) CheckFolder(path string) FolderSpace {
+	fs := FolderSpace{Path: path}
+	clean, prob := validateVaultPath(path, s.cfg.DataDir)
+	if prob != nil {
+		fs.Problem = prob
+		return fs
+	}
+	fs.Path = clean
+	probe := clean
+	for {
+		if _, err := os.Stat(probe); err == nil {
+			break
+		}
+		parent := filepath.Dir(probe)
+		if parent == probe {
+			break
+		}
+		probe = parent
+	}
+	if sp, err := diskguard.Stat(probe); err == nil {
+		fs.Free, fs.Total, fs.Margin = sp.Free, sp.Total, diskguard.Margin(sp.Total)
+	}
+	return fs
+}

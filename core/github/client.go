@@ -1,0 +1,349 @@
+// Package github talks to GitHub's REST API: profile lookups and star lists.
+// It only reads public data, sends an honest User-Agent, uses conditional
+// requests, and stops before GitHub's rate limit rather than after
+// (system design §3.8, assumptions G1–G5).
+package github
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"starvault/core/domain"
+)
+
+// DefaultBaseURL is GitHub's API.
+const DefaultBaseURL = "https://api.github.com"
+
+// Options configure a Client.
+type Options struct {
+	BaseURL   string // defaults to DefaultBaseURL
+	UserAgent string // e.g. "StarVault/0.2.0"
+	HTTP      *http.Client
+	Now       func() time.Time
+}
+
+// Client is a GitHub API client. It's safe for concurrent use.
+type Client struct {
+	base string
+	ua   string
+	http *http.Client
+	now  func() time.Time
+
+	mu       sync.Mutex
+	limit    RateLimit
+	profiles map[string]cachedProfile
+}
+
+type cachedProfile struct {
+	p  domain.Profile
+	at time.Time
+}
+
+// RateLimit is GitHub's last reported API budget.
+type RateLimit struct {
+	Limit     int       `json:"limit"`
+	Remaining int       `json:"remaining"`
+	Reset     time.Time `json:"reset"`
+	Known     bool      `json:"known"`
+}
+
+// New returns a client.
+func New(o Options) *Client {
+	if o.BaseURL == "" {
+		o.BaseURL = DefaultBaseURL
+	}
+	if o.UserAgent == "" {
+		o.UserAgent = "StarVault"
+	}
+	if o.HTTP == nil {
+		o.HTTP = &http.Client{Timeout: 30 * time.Second}
+	}
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	return &Client{base: strings.TrimRight(o.BaseURL, "/"), ua: o.UserAgent, http: o.HTTP, now: o.Now, profiles: map[string]cachedProfile{}}
+}
+
+// RateLimit returns the last budget GitHub reported.
+func (c *Client) RateLimit() RateLimit {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.limit
+}
+
+// profileCacheFor is how long a looked-up profile is reused, so typing on the
+// welcome screen doesn't spend the anonymous budget twice on one name.
+const profileCacheFor = 10 * time.Minute
+
+// LookupProfile finds a GitHub user and counts their public stars.
+func (c *Client) LookupProfile(ctx context.Context, login string) (domain.Profile, *domain.Problem) {
+	login, p := NormalizeLogin(login)
+	if p != nil {
+		return domain.Profile{}, p
+	}
+	key := strings.ToLower(login)
+	c.mu.Lock()
+	if cp, ok := c.profiles[key]; ok && c.now().Sub(cp.at) < profileCacheFor {
+		c.mu.Unlock()
+		return cp.p, nil
+	}
+	c.mu.Unlock()
+
+	var u struct {
+		ID        int64  `json:"id"`
+		Login     string `json:"login"`
+		Name      string `json:"name"`
+		AvatarURL string `json:"avatar_url"`
+		Type      string `json:"type"`
+	}
+	resp, prob := c.get(ctx, "/users/"+url.PathEscape(login), "", "")
+	if prob != nil {
+		if prob.Code == domain.CodeRepoNotFound {
+			return domain.Profile{}, domain.NewProblem(domain.CodeUserNotFound, domain.ScopeSource,
+				fmt.Sprintf("No GitHub user called %s.", login), "404 from /users/"+login)
+		}
+		return domain.Profile{}, prob
+	}
+	err := decode(resp, &u)
+	if err != nil {
+		return domain.Profile{}, domain.Internal(err)
+	}
+	prof := domain.Profile{ID: u.ID, Login: u.Login, Name: u.Name, AvatarURL: u.AvatarURL, Stars: -1}
+
+	// The star count: ask for one star per page; the last page number is the count.
+	resp, prob = c.get(ctx, "/users/"+url.PathEscape(u.Login)+"/starred?per_page=1", "", "")
+	if prob == nil {
+		last := lastPage(resp.Header.Get("Link"))
+		var items []json.RawMessage
+		if err := decode(resp, &items); err == nil {
+			if last > 0 {
+				prof.Stars = last
+			} else {
+				prof.Stars = len(items)
+			}
+		}
+	} else if prob.Code == domain.CodeRateLimited || prob.Code == domain.CodeOffline {
+		return domain.Profile{}, prob
+	}
+	c.mu.Lock()
+	c.profiles[key] = cachedProfile{prof, c.now()}
+	c.mu.Unlock()
+	return prof, nil
+}
+
+// StarPage is one page of a star list.
+type StarPage struct {
+	Repos       []domain.UpstreamRepo
+	ETag        string
+	NotModified bool
+	// LastPage is the number of the last page, if GitHub said; 0 otherwise.
+	LastPage int
+	// Skipped counts entries StarVault refused to use (malformed names).
+	Skipped int
+}
+
+// Stars fetches page (1-based) of a user's star list, newest star first
+// (G3). With a stored etag, an unchanged page comes back NotModified (G1).
+func (c *Client) Stars(ctx context.Context, login string, page int, etag string) (StarPage, *domain.Problem) {
+	login, p := NormalizeLogin(login)
+	if p != nil {
+		return StarPage{}, p
+	}
+	path := fmt.Sprintf("/users/%s/starred?per_page=%d&page=%d", url.PathEscape(login), domain.StarsPerPage, page)
+	resp, prob := c.get(ctx, path, "application/vnd.github.star+json", etag)
+	if prob != nil {
+		if prob.Code == domain.CodeRepoNotFound {
+			return StarPage{}, domain.NewProblem(domain.CodeUserNotFound, domain.ScopeSource,
+				fmt.Sprintf("No GitHub user called %s.", login), "404 from "+path)
+		}
+		return StarPage{}, prob
+	}
+	out := StarPage{ETag: resp.Header.Get("ETag"), LastPage: lastPage(resp.Header.Get("Link"))}
+	if resp.StatusCode == http.StatusNotModified {
+		resp.Body.Close()
+		out.NotModified = true
+		return out, nil
+	}
+	var items []struct {
+		StarredAt time.Time `json:"starred_at"`
+		Repo      apiRepo   `json:"repo"`
+	}
+	if err := decode(resp, &items); err != nil {
+		return StarPage{}, domain.NewProblem(domain.CodeGitHubFailed, domain.ScopeSource, "GitHub sent a reply StarVault couldn't read.", err.Error())
+	}
+	for _, it := range items {
+		if it.Repo.ID == 0 || !ValidFullName(it.Repo.FullName) {
+			out.Skipped++
+			continue
+		}
+		r := it.Repo.toDomain()
+		r.StarredAt = it.StarredAt
+		out.Repos = append(out.Repos, r)
+	}
+	return out, nil
+}
+
+type apiRepo struct {
+	ID            int64     `json:"id"`
+	FullName      string    `json:"full_name"`
+	Description   *string   `json:"description"`
+	Topics        []string  `json:"topics"`
+	Language      *string   `json:"language"`
+	DefaultBranch string    `json:"default_branch"`
+	Size          int64     `json:"size"`
+	PushedAt      time.Time `json:"pushed_at"`
+	Archived      bool      `json:"archived"`
+	Fork          bool      `json:"fork"`
+	Stars         int       `json:"stargazers_count"`
+	HTMLURL       string    `json:"html_url"`
+}
+
+func (a apiRepo) toDomain() domain.UpstreamRepo {
+	r := domain.UpstreamRepo{ID: a.ID, FullName: a.FullName, Topics: a.Topics, DefaultBranch: a.DefaultBranch,
+		SizeKB: a.Size, PushedAt: a.PushedAt, Archived: a.Archived, Fork: a.Fork, Stars: a.Stars, HTMLURL: a.HTMLURL}
+	if a.Description != nil {
+		r.Description = *a.Description
+	}
+	if a.Language != nil {
+		r.Language = *a.Language
+	}
+	if r.Topics == nil {
+		r.Topics = []string{}
+	}
+	return r
+}
+
+// get performs one GET, honouring and recording the rate limit. A 304 is
+// returned as a response, not a problem.
+func (c *Client) get(ctx context.Context, path, accept, etag string) (*http.Response, *domain.Problem) {
+	if p := c.governor(); p != nil {
+		return nil, p
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+path, nil)
+	if err != nil {
+		return nil, domain.Internal(err)
+	}
+	if accept == "" {
+		accept = "application/vnd.github+json"
+	}
+	req.Header.Set("Accept", accept)
+	req.Header.Set("User-Agent", c.ua)
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	if etag != "" {
+		req.Header.Set("If-None-Match", etag)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, domain.NewProblem(domain.CodeOffline, domain.ScopeVault, "Cancelled.", ctx.Err().Error())
+		}
+		return nil, offline(err)
+	}
+	c.recordLimit(resp.Header)
+	switch {
+	case resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusNotModified:
+		return resp, nil
+	case resp.StatusCode == http.StatusNotFound:
+		resp.Body.Close()
+		return nil, domain.NewProblem(domain.CodeRepoNotFound, domain.ScopeSource, "Not found on GitHub.", "404 from "+path)
+	case resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests:
+		defer resp.Body.Close()
+		if p := c.limitProblem(resp); p != nil {
+			return nil, p
+		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		return nil, domain.NewProblem(domain.CodeGitHubFailed, domain.ScopeVault, "GitHub refused the request.", fmt.Sprintf("%d from %s: %s", resp.StatusCode, path, body))
+	default:
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		p := domain.NewProblem(domain.CodeGitHubFailed, domain.ScopeVault, "GitHub had a problem. StarVault will try again.", fmt.Sprintf("%d from %s: %s", resp.StatusCode, path, body))
+		p.Retry = domain.Retry{Kind: "auto", At: c.now().Add(time.Minute)}
+		return nil, p
+	}
+}
+
+// governor refuses to send a request GitHub would reject for the rate limit.
+func (c *Client) governor() *domain.Problem {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.limit.Known && c.limit.Remaining <= 0 && c.now().Before(c.limit.Reset) {
+		return rateLimited(c.limit.Reset)
+	}
+	return nil
+}
+
+func (c *Client) recordLimit(h http.Header) {
+	lim, err1 := strconv.Atoi(h.Get("X-RateLimit-Limit"))
+	rem, err2 := strconv.Atoi(h.Get("X-RateLimit-Remaining"))
+	reset, err3 := strconv.ParseInt(h.Get("X-RateLimit-Reset"), 10, 64)
+	if err1 != nil || err2 != nil || err3 != nil {
+		return
+	}
+	c.mu.Lock()
+	c.limit = RateLimit{Limit: lim, Remaining: rem, Reset: time.Unix(reset, 0), Known: true}
+	c.mu.Unlock()
+}
+
+// limitProblem recognises GitHub's primary and secondary rate limits.
+func (c *Client) limitProblem(resp *http.Response) *domain.Problem {
+	if s := resp.Header.Get("Retry-After"); s != "" {
+		if secs, err := strconv.Atoi(s); err == nil {
+			at := c.now().Add(time.Duration(secs) * time.Second)
+			c.mu.Lock()
+			c.limit = RateLimit{Limit: c.limit.Limit, Remaining: 0, Reset: at, Known: true}
+			c.mu.Unlock()
+			return rateLimited(at)
+		}
+	}
+	if resp.Header.Get("X-RateLimit-Remaining") == "0" {
+		return rateLimited(c.RateLimit().Reset)
+	}
+	return nil
+}
+
+func rateLimited(reset time.Time) *domain.Problem {
+	p := domain.NewProblem(domain.CodeRateLimited, domain.ScopeVault,
+		fmt.Sprintf("Waiting on GitHub's hourly limit until %s.", reset.Local().Format("15:04")),
+		"rate limit until "+reset.UTC().Format(time.RFC3339))
+	p.Retry = domain.Retry{Kind: "auto", At: reset}
+	p.Actions = []string{"addToken"}
+	return p
+}
+
+func offline(err error) *domain.Problem {
+	p := domain.NewProblem(domain.CodeOffline, domain.ScopeVault, "Offline. StarVault will carry on when the connection is back.", err.Error())
+	p.Retry = domain.Retry{Kind: "auto"}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		p.Sentence = "GitHub isn't answering. StarVault will try again."
+	}
+	return p
+}
+
+func decode(resp *http.Response, v any) error {
+	defer resp.Body.Close()
+	return json.NewDecoder(io.LimitReader(resp.Body, 64<<20)).Decode(v)
+}
+
+var lastRE = regexp.MustCompile(`<[^>]*[?&]page=(\d+)[^>]*>;\s*rel="last"`)
+
+// lastPage reads the last page number from a Link header.
+func lastPage(link string) int {
+	m := lastRE.FindStringSubmatch(link)
+	if m == nil {
+		return 0
+	}
+	n, _ := strconv.Atoi(m[1])
+	return n
+}

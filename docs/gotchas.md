@@ -1,6 +1,6 @@
 # Gotchas
 
-> Verified against commit `d915266` (branch `phase-1-first-minute`) on 2026-12-11. **Ran**, **Inferred** and **Not verified** are explained in [README § Evidence](README.md#evidence). Nothing here has been fixed; the latent issues at the end are for a later change.
+> Verified against commit `d915266` (branch `phase-1-first-minute`) on 2026-12-11. **Ran**, **Inferred** and **Not verified** are explained in [README § Evidence](README.md#evidence). The latent issues at the end are for a later change.
 
 ## Bindings are classes, not interfaces
 
@@ -17,7 +17,7 @@ A nil Go slice becomes JSON `null`. The core avoids that:
 - `domain.NewProblem` sets `Actions: []string{}` (`core/domain/problem.go:68`);
 - `ListRepos` turns a nil notes list into an empty one (`core/index/read.go:110`), and `TestUpsertStars` checks it (`core/index/index_test.go:79`).
 
-The class bindings above are a second safety net, but only for method results and events. **A rejection's `cause` isn't converted**: `asProblem` returns it as it arrives (`frontend/src/lib/api.ts:13`). So a `*domain.Problem` built as a literal, without `NewProblem`, reaches the window with `actions: null`. The git engine does exactly that (`core/gitengine/engine.go:88`, `core/gitengine/engine.go:258`). Nothing breaks today because the window never reads `actions` (**Ran**: searched `frontend/src`; the only use is `asProblem`'s own fallback at `frontend/src/lib/api.ts:25`).
+The class bindings above are a second safety net, but only for method results and events. **A rejection's `cause` isn't converted**: `asProblem` returns it as it arrives (`frontend/src/lib/api.ts:13`). So a `*domain.Problem` built as a literal, without `NewProblem`, would reach the window with `actions: null`. Build every problem with `domain.NewProblem` (`core/domain/problem.go:69`), which sets `actions` to `[]`; all of `core` does. Nothing reads `actions` in the window yet (**Ran**: searched `frontend/src`; the only use is `asProblem`'s own fallback at `frontend/src/lib/api.ts:25`).
 
 When you add a list to anything that crosses to the window, initialise it with `[]T{}` or `make`, and build problems with `NewProblem`.
 
@@ -108,8 +108,6 @@ Found while writing these docs. None is fixed.
 
 | Issue | Where | Effect |
 |---|---|---|
-| Problems built without `Actions` | `core/gitengine/engine.go:88`, `:258` | `actions: null` in the window; harmless until something reads it |
-| A stale comment says stored ETags make resumed pages cheap | `core/vault/create.go:337` | Misleading: no ETag is sent when resuming (`core/vault/listing.go:30`) |
 | `CreateVault` always asks for one page past the pages the welcome screen read | `core/vault/create.go:236` | One extra API request on every first run; `TestFirstMinute` allows it (`core/vault/vault_test.go:157`) |
 | A release build has no git | see above | It can't open a vault without `STARVAULT_GIT` (**Inferred**) |
 | Adopting a copy waits for a disk reservation first | `core/vault/scheduler.go:72`, `:146` | On a nearly full disk, a copy that's already there isn't recognised until space frees up (**Inferred**) |

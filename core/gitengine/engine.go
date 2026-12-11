@@ -85,9 +85,9 @@ func New(o Options) (*Engine, error) {
 	}
 	e.version = v
 	if less(v, MinVersion) {
-		return nil, &domain.Problem{Code: domain.CodeGitMissing, Scope: domain.ScopeVault,
-			Sentence: "StarVault's git is too old to keep repos safely.",
-			Detail:   fmt.Sprintf("%s is version %d.%d.%d; at least %d.%d.%d is needed", path, v[0], v[1], v[2], MinVersion[0], MinVersion[1], MinVersion[2])}
+		return nil, domain.NewProblem(domain.CodeGitMissing, domain.ScopeVault,
+			"StarVault's git is too old to keep repos safely.",
+			fmt.Sprintf("%s is version %d.%d.%d; at least %d.%d.%d is needed", path, v[0], v[1], v[2], MinVersion[0], MinVersion[1], MinVersion[2]))
 	}
 	return e, nil
 }
@@ -255,8 +255,8 @@ var versionRE = regexp.MustCompile(`git version (\d+)\.(\d+)(?:\.(\d+))?`)
 func (e *Engine) readVersion() ([3]int, error) {
 	out, err := e.run(context.Background(), "", "version")
 	if err != nil {
-		return [3]int{}, &domain.Problem{Code: domain.CodeGitMissing, Scope: domain.ScopeVault,
-			Sentence: "StarVault couldn't start its git.", Detail: err.Error()}
+		return [3]int{}, domain.NewProblem(domain.CodeGitMissing, domain.ScopeVault,
+			"StarVault couldn't start its git.", err.Error())
 	}
 	m := versionRE.FindStringSubmatch(string(out))
 	if m == nil {

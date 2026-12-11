@@ -334,7 +334,7 @@ func (s *Service) openAt(ctx context.Context, path string, add *domain.Profile) 
 	}
 	for _, src := range srcs {
 		if src.Kind == domain.SourceStars && src.LastCompleteListingAt.IsZero() {
-			resume[src.ID] = 1 // stored ETags make already-read pages cheap
+			resume[src.ID] = 1 // read again from the first page; upserts leave unchanged rows alone
 		}
 	}
 	return s.start(ctx, path, vf, db, resume)

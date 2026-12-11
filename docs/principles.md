@@ -33,8 +33,7 @@ Each rule is a claim you can check, followed by how I checked it and the excepti
 
 **9. One writer, and the revision moves with every visible change.** The index has one write connection and up to four read-only ones (`core/index/db.go:36`). Every write goes through `db.write`, which bumps the revision in the same transaction when something changed (`core/index/db.go:148`). The window refetches when the revision moves, and keeps no copy of its own.
 
-**10. The window gets lists as `[]`, never null.** See [gotchas.md](gotchas.md#lists-must-reach-the-window-as--never-null).
-*Exception:* problems built as literals in `core/gitengine/engine.go:88` and `:258` have a nil `Actions`.
+**10. The window gets lists as `[]`, never null.** See [gotchas.md](gotchas.md#lists-must-reach-the-window-as--never-null). Every problem is built with `domain.NewProblem`, which sets `Actions` to `[]` (`core/domain/problem.go:69`).
 
 **11. Thresholds and tuning live in one file.** Every number that rests on an untested assumption is in `core/domain/tuning.go` ([configuration.md](configuration.md#constants)).
 *Exceptions:* timings and limits that rest on no assumption sit next to their code ([configuration.md § Other fixed values](configuration.md#other-fixed-values)).

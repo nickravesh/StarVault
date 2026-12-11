@@ -46,7 +46,11 @@ Run the app with hot reload:
 wails3 dev
 ```
 
-Run the tests (they build small local git repos, so git must be installed):
+Run the tests. They build small local git repos, so git must be installed. The app embeds `frontend/dist`, so build the frontend once first, or `go test ./...` fails on a fresh checkout:
+
+```bash
+(cd frontend && npm ci && npm run build)
+```
 
 ```bash
 go test ./...
@@ -63,6 +67,8 @@ Build the release app (into `bin/`):
 ```bash
 wails3 build
 ```
+
+Until StarVault bundles its own git (with packaging, in phase 5), a release build can't create or open a vault on its own: it never falls back to the system git. To try one now, point it at a git with `STARVAULT_GIT=/path/to/git`.
 
 ### Run against a fake GitHub
 
@@ -88,10 +94,10 @@ STARVAULT_DATA_DIR=/tmp/sv-data STARVAULT_GITHUB_API=<printed> STARVAULT_GIT_BAS
 
 Then type `maya-dev`, and use **Change…** to pick a throwaway vault folder (the default is `~/StarVault`). If your disk is nearly full, add `STARVAULT_DISK_MARGIN=1GB`.
 
-Development builds use the git on your `PATH` and print a warning. Release builds only use StarVault's own bundled git (bundling arrives with packaging in phase 5).
+Development builds use the git on your `PATH` and print a warning. Release builds only use StarVault's own bundled git, or the one `STARVAULT_GIT` names.
 
 ## Documents
 
 - [docs/redesign](docs/redesign/README.md): the idea brief, experience, product spec, system design, decisions and roadmap behind this code.
 - [docs/redesign/assumptions.md](docs/redesign/assumptions.md): what the design assumes and what has been checked.
-- The other files in [docs](docs/README.md) describe the earlier prototype on `master`.
+- [docs](docs/README.md): onboarding docs for this code (architecture, data model, key flows, configuration, development, gotchas).

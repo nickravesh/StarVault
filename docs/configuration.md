@@ -11,7 +11,7 @@ Read in **every** build, release builds included:
 | Variable | Effect | Where |
 |---|---|---|
 | `STARVAULT_DATA_DIR` | Replaces StarVault's data folder (settings, indexes, git config). Use it to keep experiments away from your real data. The path isn't validated; the shell creates it with mode `0700`. | `core/platform/dirs.go:19`, `vaultservice.go:47`. Tested by `TestDataDirOverride` (`core/platform/platform_test.go:9`). |
-| `STARVAULT_GIT` | The git binary to run, instead of the bundled one. It must exist and not be a folder, or there's no git at all (`git.missing`). It must still be git 2.40 or newer. Meant for packagers ([ADR-003](redesign/decisions/ADR-003-git-engine.md)), and not mentioned in the root README. | `core/gitengine/engine.go:306`, `core/gitengine/engine.go:87` |
+| `STARVAULT_GIT` | The git binary to run, instead of the bundled one. It must exist and not be a folder, or there's no git at all (`git.missing`). It must still be git 2.40 or newer. Meant for packagers ([ADR-003](redesign/decisions/ADR-003-git-engine.md)). Until phase 5 bundles git, it's also the only way a release build can open a vault (root README). | `core/gitengine/engine.go:306`, `core/gitengine/engine.go:87` |
 | `XDG_DATA_HOME` | On Linux only, the base of the data folder (`$XDG_DATA_HOME/StarVault`) | `core/platform/dirs.go:22` |
 | `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY` (and lowercase forms) | Passed through to git (`core/gitengine/engine.go:173`). The GitHub client uses Go's default transport, which also reads them (**Inferred**: `core/github/client.go:70` sets no transport). | |
 | `SSL_CERT_FILE`, `SSL_CERT_DIR` | Passed through to git | `core/gitengine/engine.go:175` |

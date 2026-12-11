@@ -54,9 +54,9 @@ Owner decision: *"do what is best."* So the design avoids depending on any git b
 
 | # | Working assumption | Confidence | Design depends on it | If it's wrong | Verify later by |
 |---|---|---|---|---|---|
-| P1 | **Wails v3 is ready** for production: tray, multiple windows, hide on close, notifications, and native dialogs on macOS, Windows and Linux. | **Owner-confirmed** | ADR-002 (no fallback stack) | Fill gaps with Go libraries behind the same interfaces, never a different stack | Phase 1 integration checklist (roadmap) |
+| P1 | **Wails v3 is ready** for production: tray, multiple windows, hide on close, notifications, and native dialogs on macOS, Windows and Linux. | **Owner-confirmed. macOS checked 2026-12-10** (Wails v3.1.0, see §7). Windows and Linux not yet run. | ADR-002 (no fallback stack) | Fill gaps with Go libraries behind the same interfaces, never a different stack | Phase 1 integration checklist (roadmap): macOS done; Windows, Ubuntu and KDE still to run |
 | P2 | On Linux the tray uses StatusNotifierItem. KDE, Cinnamon, XFCE (with its plugin) and GNOME with the AppIndicator extension show it. Stock GNOME doesn't. | Medium-high | The no-tray fallback (ADR-001) | The fallback already covers the "no tray" case. | Run on stock Ubuntu, Fedora and KDE |
-| P3 | `modernc.org/sqlite` includes FTS5, and handles 10,000 rows within the 30 ms Find budget. | Medium-high | Find (ADR-004) | Use a trigram table or an in-memory index, behind the same query API | Phase 1 integration checklist |
+| P3 | `modernc.org/sqlite` includes FTS5, and handles 10,000 rows within the 30 ms Find budget. | **Confirmed on macOS** (§7): worst prefix search 2.9 ms over 10,000 rows | Find (ADR-004) | Use a trigram table or an in-memory index, behind the same query API | Phase 1 integration checklist |
 | P4 | Linux desktops with GNOME Keyring or KWallet (5.97+) provide Secret Service. Minimal setups often don't. | Medium | Token storage (ADR-008) | Already designed: no plaintext fallback, the token lasts for the session only | Phase 5 Linux test matrix |
 | P5 | Cloud-synced folders can be detected by path:<br>macOS `~/Library/Mobile Documents/` and `~/Library/CloudStorage/`;<br>Windows OneDrive environment variables and known folders;<br>Linux `~/Dropbox`.<br>Network volumes can be detected by filesystem type (smbfs, nfs, cifs, webdav, fuse.sshfs). | Medium | The cloud and network folder warning (system design §5.2) | A missed folder only means a missing warning. The index is local regardless (ADR-004). | E6, during phase 3 |
 | P6 | A bundled git signed with the hardened runtime passes macOS notarisation, as in other apps that bundle git. | Medium-high | Phase 5 packaging | Sign each binary separately, with entitlements | E7, during phase 5 |
@@ -76,3 +76,23 @@ Taking the most probable answers changed four details. Each is reflected in the 
 2. **Budget as if every page costs a request** (G4). 304s become a bonus, not a requirement.
 3. **Git authentication failures trigger the disappearance check** (G8).
 4. **Archived repos are checked weekly** (G12).
+
+## 7. Phase 1 integration checklist results
+
+Run on 2026-12-10 with a throwaway harness (not committed): Wails v3.1.0, Go 1.26, `modernc.org/sqlite` v1.64.0, macOS 27.2 on Apple silicon. The harness ran as a signed `.app` bundle, because macOS notifications need a bundle identifier.
+
+| Check | Result |
+|---|---|
+| Tray icon with a menu | Created without errors. Its appearance is checked when the tray is built in phase 2. |
+| Hide on close | **Pass.** Closing hid the window, the app kept running, and **Show** brought it back. |
+| Single instance | **Pass.** A second launch exited and was reported to the first. |
+| Notifications | The service starts inside a bundle and fails outside one ("notifications require a valid bundle identifier"), so dev runs need the bundle too. Permission wasn't requested, to avoid a system prompt. Delivery is checked in phase 2. |
+| Launch at login | API present (`AutostartManager`). Checked in phase 2. |
+| Native folder dialog | API present (`Dialog.OpenFile().CanChooseDirectories(true)`). Exercised by **Change…** on the welcome screen. |
+| Dropping a URL | The page's drop handler receives `text/uri-list`. A real drag from a browser still needs a manual check (phase 4, Add repos). |
+| SQLite FTS5 | **Pass.** 10,000 rows inserted in 52 ms. Worst prefix search 2.9 ms. A 60-row page at offset 5,000 took 4.6 ms. |
+| 10,000-row virtual list | **Pass.** Scrolling end to end in 3 s: median frame 17 ms, 95th percentile 18 ms, no frames over 50 ms. First rows painted 78 ms after the page asked. |
+| Sandboxed README frame | **Pass.** With `sandbox=""` and `srcdoc`, the frame's script didn't run, and the parent couldn't reach the frame's document. |
+| Start-up | 0.4 s from process start to the page's first script. |
+
+**Still to run:** the same harness on Windows (WebView2), stock-GNOME Ubuntu (no tray, WebKitGTK) and KDE.

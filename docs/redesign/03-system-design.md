@@ -158,7 +158,7 @@ sequenceDiagram
 |---|---|
 | 200 | Unstarred. The membership ends and the repo is kept ("No longer starred · kept"). |
 | 404 | Deleted or made private → **Gone from GitHub**, if it's confirmed again at least an hour later |
-| 451 with a `block` object (legal takedown), or 403 with a `block` object (disabled by GitHub) **[verify]** (G6) | Blocked → **Gone from GitHub**, with the reason |
+| 451 with a `block` object (legal takedown), or 403 with a `block` object (disabled by GitHub) (assumption G6) | Blocked → **Gone from GitHub**, with the reason |
 | 200 with a new `full_name` | Renamed or transferred. Identity holds by id, and the name is updated. |
 | 5xx, 403, 429, or a network error | Unknown. It's retried later and never treated as gone. |
 

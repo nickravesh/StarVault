@@ -13,18 +13,34 @@ import (
 var assets embed.FS
 
 func main() {
+	vs := &VaultService{}
+	var win *application.WebviewWindow
 	app := application.New(application.Options{
 		Name:        "StarVault",
 		Description: "Keeps a safe local copy of the GitHub repos you star",
+		Services:    []application.Service{application.NewService(vs)},
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(assets),
 		},
+		// Closing the window quits in phase 1; the tray arrives in phase 2.
 		Mac: application.MacOptions{
 			ApplicationShouldTerminateAfterLastWindowClosed: true,
 		},
+		// A second launch shows the running window instead of a second app
+		// working on the same vault.
+		SingleInstance: &application.SingleInstanceOptions{
+			UniqueID: "com.starvault.app",
+			OnSecondInstanceLaunch: func(application.SecondInstanceData) {
+				if win != nil {
+					win.Show()
+					win.Focus()
+				}
+			},
+		},
 	})
+	vs.app = app
 
-	app.Window.NewWithOptions(application.WebviewWindowOptions{
+	win = app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title:     "StarVault",
 		Width:     1100,
 		Height:    720,

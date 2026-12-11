@@ -107,6 +107,9 @@ func (db *DB) ListRepos(ctx context.Context, req ListRequest, now time.Time) (Pa
 		return Page{}, err
 	}
 	defer tx.Rollback()
+	if notes == nil {
+		notes = []string{} // the window reads a list, never null
+	}
 	page := Page{Offset: req.Offset, Notes: notes, Rows: []RepoRow{}}
 	if err := tx.QueryRowContext(ctx, `SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'revision'`).Scan(&page.Revision); err != nil {
 		return Page{}, err

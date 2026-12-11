@@ -3,8 +3,10 @@ package index
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,6 +75,9 @@ func TestUpsertStars(t *testing.T) {
 	p, err := db.ListRepos(ctx, ListRequest{Sort: SortName}, now)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if b, _ := json.Marshal(p); !strings.Contains(string(b), `"notes":[]`) {
+		t.Errorf("lists must reach the window as [], not null: %s", b)
 	}
 	got := map[string]RepoRow{}
 	for _, r := range p.Rows {

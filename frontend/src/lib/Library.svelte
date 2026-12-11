@@ -128,11 +128,17 @@
     }
   }
 
-  function open() {
-    if (!selected || !editor || !selected.path) return;
-    const id = selected.id;
+  // Return can come before the selected repo's details have loaded (right
+  // after the first-run hint selects it), so wait for them, not drop it.
+  async function open() {
+    const id = selectedId;
+    if (id === null) return;
+    if (selected?.id !== id) await loadSelected();
+    if (openers.length === 0) openers = await VS.Openers().catch(() => []);
+    const opener = openers[0];
+    if (id !== selectedId || selected?.id !== id || !selected.path || !opener) return;
     if (hintFor === id) hintFor = null;
-    act(() => VS.Open(id, editor.id));
+    act(() => VS.Open(id, opener.id));
   }
 
   function reveal() {

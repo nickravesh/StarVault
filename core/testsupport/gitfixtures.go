@@ -20,7 +20,14 @@ type GitFixtures struct {
 func NewGitFixtures(root string) *GitFixtures { return &GitFixtures{Root: root} }
 
 // BaseURL is the file:// URL that stands in for https://github.com/.
-func (g *GitFixtures) BaseURL() string { return "file://" + filepath.ToSlash(g.Root) + "/" }
+// On Windows the drive letter needs a leading slash: file:///C:/….
+func (g *GitFixtures) BaseURL() string {
+	p := filepath.ToSlash(g.Root)
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	return "file://" + p + "/"
+}
 
 // FixtureSpec describes a fixture repo.
 type FixtureSpec struct {

@@ -12,19 +12,20 @@ import (
 // two complete listings, one whose git transfer failed as if it were gone
 // (G8), an unconfirmed 404, or the daily reappearance probe of a gone repo.
 type Probe struct {
-	RepoID       int64           `json:"repoId"`
-	GitHubID     int64           `json:"githubId"`
-	FullName     string          `json:"fullName"`
-	Reason       string          `json:"reason"` // "absent", "git" or "gone"
-	Upstream     domain.Upstream `json:"upstream"`
-	SuspectSince time.Time       `json:"suspectSince"`
-	Folder       string          `json:"folder"`
+	RepoID        int64           `json:"repoId"`
+	GitHubID      int64           `json:"githubId"`
+	FullName      string          `json:"fullName"`
+	Reason        string          `json:"reason"` // "absent", "git" or "gone"
+	Upstream      domain.Upstream `json:"upstream"`
+	SuspectSince  time.Time       `json:"suspectSince"`
+	Folder        string          `json:"folder"`
+	DefaultBranch string          `json:"defaultBranch"`
 }
 
 // DueProbes returns up to limit probes that are due.
 func (db *DB) DueProbes(ctx context.Context, limit int, now time.Time) ([]Probe, error) {
 	rows, err := db.r.QueryContext(ctx, `
-		SELECT id, github_id, full_name, gone_check_reason, upstream, gone_suspect_since, COALESCE(folder, '')
+		SELECT id, github_id, full_name, gone_check_reason, upstream, gone_suspect_since, COALESCE(folder, ''), default_branch
 		FROM repos WHERE gone_check_at IS NOT NULL AND gone_check_at <= ? AND removed_at IS NULL
 		ORDER BY gone_check_at, id LIMIT ?`, ts(now), limit)
 	if err != nil {
@@ -35,7 +36,7 @@ func (db *DB) DueProbes(ctx context.Context, limit int, now time.Time) ([]Probe,
 	for rows.Next() {
 		var p Probe
 		var since sql.NullString
-		if err := rows.Scan(&p.RepoID, &p.GitHubID, &p.FullName, &p.Reason, &p.Upstream, &since, &p.Folder); err != nil {
+		if err := rows.Scan(&p.RepoID, &p.GitHubID, &p.FullName, &p.Reason, &p.Upstream, &since, &p.Folder, &p.DefaultBranch); err != nil {
 			return nil, err
 		}
 		p.SuspectSince = parseTS(since)

@@ -179,3 +179,20 @@ func humanBytes(n int64) string {
 	}
 	return strings.TrimSuffix(strings.TrimSuffix(ftoa1(f), "0"), ".") + " " + units[i]
 }
+
+// Activity returns a page of Activity, newest first. before is the cursor
+// from the previous page, or 0 for the newest.
+func (s *Service) Activity(ctx context.Context, before int64, limit int) (index.ActivityPage, *domain.Problem) {
+	v, prob := s.vault()
+	if prob != nil {
+		return index.ActivityPage{}, prob
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 100
+	}
+	p, err := v.db.Activity(ctx, before, limit)
+	if err != nil {
+		return index.ActivityPage{}, domain.Internal(err)
+	}
+	return p, nil
+}

@@ -154,7 +154,7 @@ func TestFirstMinute(t *testing.T) {
 	if info.Path != w.vaultDir || len(info.Sources) != 1 || info.Sources[0].Login != "maya-dev" {
 		t.Errorf("info %+v", info)
 	}
-	if extra := len(w.gh.CallLog()) - callsBefore; extra > 1 {
+	if extra := len(w.gh.CallLog()) - callsBefore; extra > 0 {
 		t.Errorf("creating the vault should reuse the estimate's pages; it made %d more requests", extra)
 	}
 

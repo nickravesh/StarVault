@@ -34,9 +34,49 @@ const (
 	// status becomes "Can't update" (ADR-010).
 	CantUpdateAfter = 24 * time.Hour
 
-	// DownloadWorkers is the fixed number of concurrent downloads in phase 1.
-	// Adaptive concurrency (4 to 8) arrives in phase 2 (system design §3.8, G10).
-	DownloadWorkers = 4
+	// StartWorkers and MaxWorkers bound adaptive concurrency: start at 4,
+	// add one every AIMDStep without a throttle signal, halve on one
+	// (system design §3.8, G10).
+	StartWorkers = 4
+	MaxWorkers   = 8
+	AIMDStep     = 5 * time.Minute
+
+	// UpdateReserveFraction is how much of a repo's size an update reserves
+	// against the disk margin: updates bring only what changed.
+	UpdateReserveFraction = 0.1
+
+	// ListEvery is how often each star list is checked (system design §3.2).
+	ListEvery = time.Hour
+
+	// CheckEvery is how often every kept repo is checked even if its star
+	// list shows no push; CheckJitter spreads the checks (±). Archived repos
+	// are checked weekly (G12).
+	CheckEvery  = 24 * time.Hour
+	CheckJitter = 2 * time.Hour
+
+	// GoneConfirmAfter is how long after a first 404 a second one confirms
+	// a repo is gone; GoneProbeEvery is how often a gone repo is looked up
+	// again in case it comes back (system design §3.2).
+	GoneConfirmAfter = time.Hour
+	GoneProbeEvery   = 24 * time.Hour
+
+	// The listing circuit breaker: if at least BreakerMinAbsent repos vanish
+	// from one complete listing and they're more than BreakerPercent of the
+	// list or more than BreakerMaxAbsent, the listing is suspect and changes
+	// nothing (system design §3.2, rule 3).
+	BreakerMinAbsent = 5
+	BreakerPercent   = 5
+	BreakerMaxAbsent = 50
+
+	// ListingReserve is how many API requests a listing leaves unspent each
+	// hour, for lookups by id.
+	ListingReserve = 5
+
+	// RunawayMinBytes and RunawayWindow: a repo whose preserved versions grow
+	// by more than max(RunawayMinBytes, its size) within RunawayWindow is
+	// held (system design §3.7).
+	RunawayMinBytes int64 = 1 << 30
+	RunawayWindow         = 24 * time.Hour
 
 	// StarsPerPage is GitHub's maximum page size for star lists (G2).
 	StarsPerPage = 100
@@ -45,3 +85,14 @@ const (
 	// is offered (ADR-008, G5).
 	TokenOfferStars = 1500
 )
+
+// RetryBackoff is how long a failed repo waits before its next attempt:
+// 1 minute doubling-ish to 6 hours (system design §3.8). Past
+// CantUpdateAfter, it's retried once a day.
+var RetryBackoff = []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute, time.Hour, 3 * time.Hour, 6 * time.Hour}
+
+// BreakerTrips reports whether absent repos out of members make a listing
+// suspect.
+func BreakerTrips(absent, members int) bool {
+	return absent >= BreakerMinAbsent && (absent*100 > members*BreakerPercent || absent > BreakerMaxAbsent)
+}

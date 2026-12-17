@@ -40,14 +40,20 @@ const maxCollapsedIDs = 50
 
 // AddDailyActivity collapses routine events into one line per kind per day
 // (spec §2: "Routine updates and deleted side branches collapse into one
-// line per day"). The line counts events and remembers the repos involved.
-// dayStart is the start of the user's day, so "today" matches their clock.
-func (db *DB) AddDailyActivity(ctx context.Context, kind string, repoID int64, n int, dayStart, now time.Time) (int64, error) {
+// line per day"), or with perRepo, one line per repo per day ("12 deleted
+// branches kept", system design §6). The line counts events and remembers
+// the repos involved. dayStart is the start of the user's day, so "today"
+// matches their clock.
+func (db *DB) AddDailyActivity(ctx context.Context, kind string, repoID int64, n int, perRepo bool, dayStart, now time.Time) (int64, error) {
+	lineRepo := int64(0)
+	if perRepo {
+		lineRepo = repoID
+	}
 	return db.write(ctx, func(tx *sql.Tx) (bool, error) {
 		var id int64
 		var raw string
-		err := tx.QueryRowContext(ctx, `SELECT id, data_json FROM activity WHERE kind = ? AND at >= ? ORDER BY id DESC LIMIT 1`,
-			kind, ts(dayStart)).Scan(&id, &raw)
+		err := tx.QueryRowContext(ctx, `SELECT id, data_json FROM activity WHERE kind = ? AND at >= ? AND repo_id IS NULLIF(?, 0)
+			ORDER BY id DESC LIMIT 1`, kind, ts(dayStart), lineRepo).Scan(&id, &raw)
 		data := struct {
 			Count   int     `json:"count"`
 			RepoIDs []int64 `json:"repoIds"`
@@ -69,7 +75,7 @@ func (db *DB) AddDailyActivity(ctx context.Context, kind string, repoID int64, n
 		}
 		b, _ := json.Marshal(data)
 		if id == 0 {
-			_, err = tx.ExecContext(ctx, `INSERT INTO activity (at, kind, data_json) VALUES (?, ?, ?)`, ts(now), kind, string(b))
+			_, err = tx.ExecContext(ctx, `INSERT INTO activity (at, kind, repo_id, data_json) VALUES (?, ?, NULLIF(?, 0), ?)`, ts(now), kind, lineRepo, string(b))
 		} else {
 			_, err = tx.ExecContext(ctx, `UPDATE activity SET at = ?, data_json = ? WHERE id = ?`, ts(now), string(b), id)
 		}

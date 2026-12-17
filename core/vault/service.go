@@ -1,6 +1,7 @@
 // Package vault is StarVault's core API: one typed surface for the window,
-// and later the tray and the CLI (system design §3.4). It owns the open
-// vault, imports star lists, and downloads repos smallest-first.
+// the tray and later the CLI (system design §3.4). It owns the open vault
+// and its reconciler, which keeps star lists current, downloads new repos
+// smallest first, and updates kept repos without ever losing a version.
 //
 // Every side effect goes through an interface (GitHub, Git, Disk, Opener,
 // clock), so tests run the whole flow against fakes.
@@ -23,12 +24,22 @@ import (
 type GitHub interface {
 	LookupProfile(ctx context.Context, login string) (domain.Profile, *domain.Problem)
 	Stars(ctx context.Context, login string, page int, etag string) (github.StarPage, *domain.Problem)
+	Repository(ctx context.Context, id int64) (github.RepoLookup, *domain.Problem)
 	RateLimit() github.RateLimit
 }
 
 // Git is what the vault needs from the git engine.
 type Git interface {
 	Clone(ctx context.Context, req gitengine.CloneRequest) (gitengine.CloneResult, error)
+	Update(ctx context.Context, req gitengine.UpdateRequest) (gitengine.UpdateResult, error)
+	SwitchToUpstream(ctx context.Context, dir, defaultBranch string) (gitengine.FolderResult, error)
+	PreserveGone(ctx context.Context, dir, defaultBranch string, now time.Time) ([]gitengine.PreservedRef, error)
+	FolderFacts(ctx context.Context, dir string) (head, branch string, at time.Time, lfs bool, submodules int)
+}
+
+// Notifier shows system notifications. Failures are logged, never fatal.
+type Notifier interface {
+	Notify(title, body string) error
 }
 
 // Disk guards free space on the vault's volume.
@@ -53,18 +64,38 @@ type Config struct {
 	NewGit  func(vaultPath string) (Git, error)
 	NewDisk func(vaultPath string) Disk
 	Opener  Opener
-	Now     func() time.Time
-	// Workers is the number of concurrent downloads.
-	Workers int
-	// Recheck is how often a paused queue looks again (disk space, network).
+	// Notifier is optional; without one, notifications are only logged.
+	Notifier Notifier
+	Now      func() time.Time
+	// Workers is how many operations run at once to begin with, and
+	// MaxWorkers how many at most; AIMDStep is how often one more is added
+	// while nothing is throttled (system design §3.8).
+	Workers    int
+	MaxWorkers int
+	AIMDStep   time.Duration
+	// Recheck is how often the reconciler runs a pass even if nothing asks,
+	// so a paused queue looks again (disk space, network).
 	Recheck time.Duration
 	// Coalesce is the longest a change event waits to be batched.
 	Coalesce time.Duration
+	// The schedules, from domain/tuning.go unless set (tests and the dev
+	// timescale shorten them).
+	ListEvery    time.Duration
+	CheckEvery   time.Duration
+	CheckJitter  time.Duration
+	ConfirmAfter time.Duration
+	ProbeEvery   time.Duration
+	// RunawayMinBytes is the runaway guard's floor.
+	RunawayMinBytes int64
+	// NotifyDelay is how long notifications wait to be combined.
+	NotifyDelay time.Duration
 }
 
 // Service is the Vault API. Its methods are safe for concurrent use.
 type Service struct {
 	cfg Config
+
+	settingsMu sync.Mutex
 
 	mu     sync.Mutex
 	v      *openVault // nil until a vault is created or opened
@@ -72,8 +103,9 @@ type Service struct {
 	ests   map[string]*estimate
 	closed bool
 
-	events chan Event
-	done   chan struct{}
+	events  chan Event
+	notices chan notice
+	done    chan struct{}
 }
 
 // New returns a Service with no vault open.
@@ -82,19 +114,35 @@ func New(cfg Config) *Service {
 		cfg.Now = time.Now
 	}
 	if cfg.Workers <= 0 {
-		cfg.Workers = domain.DownloadWorkers
+		cfg.Workers = domain.StartWorkers
 	}
-	if cfg.Recheck <= 0 {
-		cfg.Recheck = 30 * time.Second
+	if cfg.MaxWorkers <= 0 {
+		cfg.MaxWorkers = max(cfg.Workers, domain.MaxWorkers)
 	}
-	if cfg.Coalesce <= 0 {
-		cfg.Coalesce = 100 * time.Millisecond
+	def := func(d *time.Duration, v time.Duration) {
+		if *d <= 0 {
+			*d = v
+		}
+	}
+	def(&cfg.AIMDStep, domain.AIMDStep)
+	def(&cfg.Recheck, 30*time.Second)
+	def(&cfg.Coalesce, 100*time.Millisecond)
+	def(&cfg.ListEvery, domain.ListEvery)
+	def(&cfg.CheckEvery, domain.CheckEvery)
+	def(&cfg.CheckJitter, domain.CheckJitter)
+	def(&cfg.ConfirmAfter, domain.GoneConfirmAfter)
+	def(&cfg.ProbeEvery, domain.GoneProbeEvery)
+	def(&cfg.NotifyDelay, 2*time.Second)
+	if cfg.RunawayMinBytes <= 0 {
+		cfg.RunawayMinBytes = domain.RunawayMinBytes
 	}
 	if cfg.NewDisk == nil {
 		cfg.NewDisk = func(p string) Disk { return diskguard.New(p) }
 	}
-	s := &Service{cfg: cfg, ests: map[string]*estimate{}, events: make(chan Event, 256), done: make(chan struct{})}
+	s := &Service{cfg: cfg, ests: map[string]*estimate{}, events: make(chan Event, 256), done: make(chan struct{}),
+		notices: make(chan notice, 64)}
 	go s.dispatch()
+	go s.notifier()
 	return s
 }
 

@@ -43,7 +43,18 @@ type fileSource struct {
 // settings is StarVault's own small settings file, in the data folder.
 type settings struct {
 	LastVault string `json:"lastVault"`
+	// KeepRunning is nil until the first-close sheet is answered: true keeps
+	// updating from the tray, false quits when the window closes.
+	KeepRunning  *bool `json:"keepRunning,omitempty"`
+	StartAtLogin bool  `json:"startAtLogin,omitempty"`
+	// Notifications is nil for the default, on.
+	Notifications *bool `json:"notifications,omitempty"`
+	// PausedUntil is set while the user paused updates; the far future means
+	// until resumed.
+	PausedUntil time.Time `json:"pausedUntil,omitzero"`
 }
+
+func (st settings) notificationsOn() bool { return st.Notifications == nil || *st.Notifications }
 
 // VaultInfo describes the open vault.
 type VaultInfo struct {
@@ -67,13 +78,25 @@ type openVault struct {
 	wg     sync.WaitGroup
 	wake   chan struct{}
 
-	mu           sync.Mutex
-	problem      *domain.Problem // vault-scope, shown once in the summary line
-	listings     map[int64]*ListingState
-	active       map[int64]context.CancelFunc
-	attempts     map[int64]int
+	conc *aimd
+
+	mu      sync.Mutex
+	problem *domain.Problem // vault-scope, shown once in the summary line
+	// listings is the first reading's progress, per source.
+	listings map[int64]*ListingState
+	// listing marks star lists being read; listAt overrides when a source's
+	// next reading is due (after a problem, or now after a wake).
+	listing      map[int64]bool
+	listAt       map[int64]time.Time
+	suspectNoted map[int64]time.Time
+	active       map[int64]*job
+	probing      map[int64]bool
+	// requested are repos the user asked to update now.
+	requested    map[int64]bool
 	diskNeed     map[int64]int64
 	offlineUntil time.Time
+	pausedUntil  time.Time
+	lastSlow     time.Time
 }
 
 func (s *Service) settingsPath() string { return filepath.Join(s.cfg.DataDir, "settings.json") }
@@ -87,7 +110,13 @@ func (s *Service) readSettings() settings {
 	return st
 }
 
-func (s *Service) writeSettings(st settings) error {
+// updateSettings changes the settings file under a lock, keeping the
+// fields fn doesn't touch.
+func (s *Service) updateSettings(fn func(*settings)) error {
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
+	st := s.readSettings()
+	fn(&st)
 	if err := os.MkdirAll(s.cfg.DataDir, 0o700); err != nil {
 		return err
 	}
@@ -226,14 +255,17 @@ func (s *Service) CreateVault(ctx context.Context, path, login string) (VaultInf
 			complete = true
 		}
 	}
+	// A complete estimate is the first listing: no request is repeated.
+	// Otherwise the reconciler carries on from the first page not read.
+	_, _ = db.SetListingState(ctx, src.ID, index.ListingState{Pages: len(pages), Cursor: 2, CycleStartedAt: now, LastCheckedAt: now})
 	if complete {
 		_, _ = db.MarkListingComplete(ctx, src.ID, now)
 	}
-	if err := s.writeSettings(settings{LastVault: clean}); err != nil {
+	if err := s.updateSettings(func(st *settings) { st.LastVault = clean }); err != nil {
 		db.Close()
 		return VaultInfo{}, domain.Internal(err)
 	}
-	return s.start(ctx, clean, vf, db, map[int64]int{src.ID: len(pages) + 1})
+	return s.start(ctx, clean, vf, db)
 }
 
 // OpenLastVault reopens the vault used last time. With no vault yet, it
@@ -325,24 +357,24 @@ func (s *Service) openAt(ctx context.Context, path string, add *domain.Profile) 
 	// Disk holds are retried once per launch.
 	_, _, _ = db.ReleaseHolds(ctx, domain.HoldDisk)
 	sweepStaging(path)
-	_ = s.writeSettings(settings{LastVault: path})
-	resume := map[int64]int{}
-	srcs, err := db.Sources(ctx)
-	if err != nil {
-		db.Close()
-		return VaultInfo{}, domain.Internal(err)
-	}
-	for _, src := range srcs {
-		if src.Kind == domain.SourceStars && src.LastCompleteListingAt.IsZero() {
-			resume[src.ID] = 1 // read again from the first page; upserts leave unchanged rows alone
-		}
-	}
-	return s.start(ctx, path, vf, db, resume)
+	_ = s.updateSettings(func(st *settings) { st.LastVault = path })
+	notePausedWhileQuit(ctx, db, now, s.cfg.ListEvery)
+	return s.start(ctx, path, vf, db)
 }
 
-// start makes a vault the open one and starts its work. resume maps
-// sources whose star list is incomplete to the page to continue from.
-func (s *Service) start(ctx context.Context, path string, vf vaultFile, db *index.DB, resume map[int64]int) (VaultInfo, *domain.Problem) {
+// notePausedWhileQuit records in Activity that updates stopped while
+// StarVault wasn't running, if it missed at least one hourly check.
+func notePausedWhileQuit(ctx context.Context, db *index.DB, now time.Time, every time.Duration) {
+	last, _ := db.Meta(ctx, "last_running_at")
+	t, err := time.Parse(time.RFC3339, last)
+	if err != nil || now.Sub(t) < 2*every {
+		return
+	}
+	_, _ = db.AddActivity(ctx, "pausedWhileQuit", 0, 0, map[string]any{"from": t.UTC(), "to": now.UTC()}, now)
+}
+
+// start makes a vault the open one and starts its reconciler.
+func (s *Service) start(ctx context.Context, path string, vf vaultFile, db *index.DB) (VaultInfo, *domain.Problem) {
 	git, err := s.cfg.NewGit(path)
 	if err != nil {
 		db.Close()
@@ -353,10 +385,16 @@ func (s *Service) start(ctx context.Context, path string, vf vaultFile, db *inde
 		return VaultInfo{}, domain.NewProblem(domain.CodeGitMissing, domain.ScopeVault, "StarVault couldn't start its git.", err.Error())
 	}
 	vctx, cancel := context.WithCancel(context.Background())
+	now := s.cfg.Now()
 	v := &openVault{s: s, path: path, file: vf, db: db, git: git, disk: s.cfg.NewDisk(path),
 		ctx: vctx, cancel: cancel, wake: make(chan struct{}, 1),
-		listings: map[int64]*ListingState{}, active: map[int64]context.CancelFunc{},
-		attempts: map[int64]int{}, diskNeed: map[int64]int64{}}
+		conc:     newAIMD(s.cfg.Workers, s.cfg.MaxWorkers, s.cfg.AIMDStep, now),
+		listings: map[int64]*ListingState{}, listing: map[int64]bool{}, listAt: map[int64]time.Time{},
+		suspectNoted: map[int64]time.Time{}, active: map[int64]*job{}, probing: map[int64]bool{},
+		requested: map[int64]bool{}, diskNeed: map[int64]int64{}}
+	if st := s.readSettings(); now.Before(st.PausedUntil) {
+		v.pausedUntil = st.PausedUntil
+	}
 	s.mu.Lock()
 	if s.v != nil || s.closed {
 		s.mu.Unlock()
@@ -369,14 +407,12 @@ func (s *Service) start(ctx context.Context, path string, vf vaultFile, db *inde
 
 	srcs, _ := db.Sources(ctx)
 	for _, src := range srcs {
-		if page, ok := resume[src.ID]; ok {
-			v.listings[src.ID] = &ListingState{SourceID: src.ID, Login: src.Login, PagesDone: page - 1}
-			v.wg.Add(1)
-			go v.listSource(src, page)
+		if src.Kind == domain.SourceStars && src.CompleteListings == 0 {
+			v.listings[src.ID] = &ListingState{SourceID: src.ID, Login: src.Login, PagesTotal: src.Pages}
 		}
 	}
 	v.wg.Add(1)
-	go v.schedule()
+	go v.run()
 	rev, _ := db.Revision(ctx)
 	s.changed(rev)
 	return s.VaultInfo(ctx)
@@ -402,6 +438,7 @@ func (s *Service) VaultInfo(ctx context.Context) (VaultInfo, *domain.Problem) {
 func (v *openVault) close() error {
 	v.cancel()
 	v.wg.Wait()
+	_ = v.db.SetMeta(context.Background(), "last_running_at", v.s.cfg.Now().UTC().Format(time.RFC3339))
 	return v.db.Close()
 }
 

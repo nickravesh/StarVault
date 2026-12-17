@@ -235,7 +235,7 @@ func TestDueWorkClasses(t *testing.T) {
 	}
 	_, err := db.FinishUpdate(ctx, 1, CopyFacts{PushedAtSeen: r.PushedAt, NextCheck: now.Add(24 * time.Hour), Changed: true,
 		FolderState: "rewritten", FolderHead: "aaa", FolderBranch: "main", RewrittenAt: now, LFS: true,
-		Preserved: []PreservedVersion{{Kind: "rewritten", OriginalRef: "refs/heads/main", PreservedRef: "refs/starvault/preserved/rewritten/t-aaa/heads/main", Commit: "aaa"}},
+		Preserved:      []PreservedVersion{{Kind: "rewritten", OriginalRef: "refs/heads/main", PreservedRef: "refs/starvault/preserved/rewritten/t-aaa/heads/main", Commit: "aaa"}},
 		PreservedBytes: 1000}, now)
 	if err != nil {
 		t.Fatal(err)
@@ -276,9 +276,9 @@ func TestActivityCollapsesAndPages(t *testing.T) {
 	day := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
 	db.AddActivity(ctx, "newStars", 0, 0, map[string]any{"count": 3}, day.Add(time.Hour))
 	for i := int64(1); i <= 3; i++ {
-		db.AddDailyActivity(ctx, "updated", i, 1, day, day.Add(time.Duration(i+1)*time.Hour))
+		db.AddDailyActivity(ctx, "updated", i, 1, false, day, day.Add(time.Duration(i+1)*time.Hour))
 	}
-	db.AddDailyActivity(ctx, "updated", 9, 1, day.Add(24*time.Hour), day.Add(25*time.Hour))
+	db.AddDailyActivity(ctx, "updated", 9, 1, false, day.Add(24*time.Hour), day.Add(25*time.Hour))
 	a, err := db.Activity(ctx, 0, 2)
 	if err != nil || len(a.Entries) != 2 || a.Next == 0 {
 		t.Fatalf("page 1: %+v %v", a, err)
@@ -292,6 +292,26 @@ func TestActivityCollapsesAndPages(t *testing.T) {
 	b, _ := db.Activity(ctx, a.Next, 2)
 	if len(b.Entries) != 1 || b.Entries[0].Kind != "newStars" || b.Next != 0 {
 		t.Errorf("page 2: %+v", b)
+	}
+}
+
+func TestActivityCollapsesPerRepo(t *testing.T) {
+	db := openTest(t)
+	src, _ := db.EnsureStarSource(ctx, 1, "maya-dev", now)
+	db.UpsertStars(ctx, src.ID, []domain.UpstreamRepo{repo(1, "o/a", 10), repo(2, "o/b", 10)}, now)
+	day := now.Truncate(24 * time.Hour)
+	db.AddDailyActivity(ctx, "preservedSide", 1, 3, true, day, now)
+	db.AddDailyActivity(ctx, "preservedSide", 2, 1, true, day, now)
+	db.AddDailyActivity(ctx, "preservedSide", 1, 2, true, day, now.Add(time.Minute))
+	a, _ := db.Activity(ctx, 0, 10)
+	if len(a.Entries) != 2 {
+		t.Fatalf("one line per repo: %+v", a.Entries)
+	}
+	for _, e := range a.Entries {
+		want := map[string]float64{"o/a": 5, "o/b": 1}[e.RepoName]
+		if e.Data["count"].(float64) != want {
+			t.Errorf("%s: %v", e.RepoName, e.Data)
+		}
 	}
 }
 

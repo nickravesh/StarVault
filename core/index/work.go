@@ -392,3 +392,15 @@ func (db *DB) Brief(ctx context.Context, repoID int64) (RepoBrief, error) {
 	}
 	return b, err
 }
+
+// DueNow makes repos due for a check now and forgets their retry wait: the
+// user asked. With no ids, every kept repo.
+func (db *DB) DueNow(ctx context.Context, ids []int64, now time.Time) (int64, error) {
+	all := len(ids) == 0
+	return db.write(ctx, func(tx *sql.Tx) (bool, error) {
+		_, err := tx.ExecContext(ctx, `
+			UPDATE repos SET next_check_at = CASE WHEN last_updated_at IS NOT NULL THEN ? ELSE next_check_at END, next_attempt_at = NULL
+			WHERE removed_at IS NULL AND (? OR id IN (SELECT value FROM json_each(?)))`, ts(now), all, jsonIDs(ids))
+		return false, err
+	})
+}

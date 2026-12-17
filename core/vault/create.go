@@ -91,6 +91,8 @@ type openVault struct {
 	suspectNoted map[int64]time.Time
 	active       map[int64]*job
 	probing      map[int64]bool
+	// locked are repos a user command is changing (Switch, Move folder).
+	locked map[int64]bool
 	// requested are repos the user asked to update now.
 	requested    map[int64]bool
 	diskNeed     map[int64]int64
@@ -98,6 +100,9 @@ type openVault struct {
 	pausedUntil  time.Time
 	lastSlow     time.Time
 	diskNotedAt  time.Time
+	// quitGap is set while catching up after StarVault wasn't running.
+	quitGap  *QuitGap
+	caughtUp bool // a star list was read since opening
 }
 
 func (s *Service) settingsPath() string { return filepath.Join(s.cfg.DataDir, "settings.json") }
@@ -359,19 +364,34 @@ func (s *Service) openAt(ctx context.Context, path string, add *domain.Profile) 
 	_, _, _ = db.ReleaseHolds(ctx, domain.HoldDisk)
 	sweepStaging(path)
 	_ = s.updateSettings(func(st *settings) { st.LastVault = path })
-	notePausedWhileQuit(ctx, db, now, s.cfg.ListEvery)
-	return s.start(ctx, path, vf, db)
+	gap := notePausedWhileQuit(ctx, db, now, s.cfg.ListEvery)
+	info, prob := s.start(ctx, path, vf, db)
+	if prob == nil && gap != nil {
+		if v, _ := s.vault(); v != nil {
+			v.mu.Lock()
+			v.quitGap = gap
+			v.mu.Unlock()
+		}
+	}
+	return info, prob
+}
+
+// QuitGap is a time StarVault wasn't running, so updates were paused.
+type QuitGap struct {
+	From time.Time `json:"from"`
+	To   time.Time `json:"to"`
 }
 
 // notePausedWhileQuit records in Activity that updates stopped while
 // StarVault wasn't running, if it missed at least one hourly check.
-func notePausedWhileQuit(ctx context.Context, db *index.DB, now time.Time, every time.Duration) {
+func notePausedWhileQuit(ctx context.Context, db *index.DB, now time.Time, every time.Duration) *QuitGap {
 	last, _ := db.Meta(ctx, "last_running_at")
 	t, err := time.Parse(time.RFC3339, last)
 	if err != nil || now.Sub(t) < 2*every {
-		return
+		return nil
 	}
 	_, _ = db.AddActivity(ctx, "pausedWhileQuit", 0, 0, map[string]any{"from": t.UTC(), "to": now.UTC()}, now)
+	return &QuitGap{From: t.UTC(), To: now.UTC()}
 }
 
 // start makes a vault the open one and starts its reconciler.
@@ -391,7 +411,7 @@ func (s *Service) start(ctx context.Context, path string, vf vaultFile, db *inde
 		ctx: vctx, cancel: cancel, wake: make(chan struct{}, 1),
 		conc:     newAIMD(s.cfg.Workers, s.cfg.MaxWorkers, s.cfg.AIMDStep, now),
 		listings: map[int64]*ListingState{}, listing: map[int64]bool{}, listAt: map[int64]time.Time{},
-		suspectNoted: map[int64]time.Time{}, active: map[int64]*job{}, probing: map[int64]bool{},
+		suspectNoted: map[int64]time.Time{}, active: map[int64]*job{}, probing: map[int64]bool{}, locked: map[int64]bool{},
 		requested: map[int64]bool{}, diskNeed: map[int64]int64{}}
 	if st := s.readSettings(); now.Before(st.PausedUntil) {
 		v.pausedUntil = st.PausedUntil

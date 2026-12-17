@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"starvault/core/domain"
 	"starvault/core/github"
@@ -23,6 +24,17 @@ type Summary struct {
 	Problem   *domain.Problem  `json:"problem,omitempty"`
 	Disk      DiskState        `json:"disk"`
 	RateLimit github.RateLimit `json:"rateLimit"`
+	// PausedUntil is set while the user paused updates; the year 9999 means
+	// until resumed.
+	PausedUntil time.Time `json:"pausedUntil,omitzero"`
+	// Offline is set while the network is unreachable.
+	Offline bool `json:"offline"`
+	// CatchingUp is set after a launch that followed time StarVault wasn't
+	// running, until it has caught up.
+	CatchingUp *QuitGap `json:"catchingUp,omitempty"`
+	// FullPassHours is how long checking every star takes when the hourly
+	// budget is too small to read every page each hour; 0 otherwise.
+	FullPassHours int `json:"fullPassHours"`
 }
 
 // DiskState is the vault volume's space.
@@ -56,7 +68,17 @@ func (s *Service) Summary(ctx context.Context) (Summary, *domain.Problem) {
 		sum.Listings = append(sum.Listings, *l)
 	}
 	sum.Problem = v.problem
+	now := s.cfg.Now()
+	if now.Before(v.pausedUntil) {
+		sum.PausedUntil = v.pausedUntil
+	}
+	sum.Offline = now.Before(v.offlineUntil) || (v.problem != nil && v.problem.Code == domain.CodeOffline)
+	if v.quitGap != nil {
+		g := *v.quitGap
+		sum.CatchingUp = &g
+	}
 	v.mu.Unlock()
+	sum.FullPassHours = v.fullPassHours(ctx)
 	sort.Slice(sum.Active, func(i, j int) bool { return sum.Active[i] < sum.Active[j] })
 	sort.Slice(sum.Listings, func(i, j int) bool { return sum.Listings[i].SourceID < sum.Listings[j].SourceID })
 	if sp, margin, reserved, err := v.disk.Status(); err == nil {
@@ -83,8 +105,10 @@ type RepoView struct {
 	index.RepoDetail
 	// Path is the repo's absolute folder, once kept.
 	Path string `json:"path"`
-	// Progress is the download's latest progress, if it's downloading.
-	Downloading bool `json:"downloading"`
+	// Downloading is set while any operation runs for it; Operation says
+	// which: "download" or "update".
+	Downloading bool   `json:"downloading"`
+	Operation   string `json:"operation"`
 }
 
 // Repo returns one repo's details.
@@ -105,9 +129,35 @@ func (s *Service) Repo(ctx context.Context, id int64) (RepoView, *domain.Problem
 		rv.Path, _ = v.repoPath(d.Folder)
 	}
 	v.mu.Lock()
-	_, rv.Downloading = v.active[id]
+	if j, ok := v.active[id]; ok {
+		rv.Downloading, rv.Operation = true, j.kind
+	}
 	v.mu.Unlock()
 	return rv, nil
+}
+
+// fullPassHours estimates how many hours reading every page of the longest
+// star list takes on the current budget (spec §3.5's token offer).
+func (v *openVault) fullPassHours(ctx context.Context) int {
+	rl := v.s.cfg.GitHub.RateLimit()
+	if !rl.Known || rl.Limit <= 0 {
+		return 0
+	}
+	srcs, err := v.db.Sources(ctx)
+	if err != nil {
+		return 0
+	}
+	pages := 0
+	for _, src := range srcs {
+		pages += src.Pages
+	}
+	perHour := rl.Limit - domain.ListingReserve
+	if pages <= perHour || perHour <= len(srcs) {
+		return 0
+	}
+	// Each hour reads every page 1, then round-robin with what's left.
+	others := pages - len(srcs)
+	return (others + perHour - len(srcs) - 1) / (perHour - len(srcs))
 }
 
 // repoPath turns a stored folder into an absolute path inside the vault.

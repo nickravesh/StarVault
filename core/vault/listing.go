@@ -261,6 +261,9 @@ func (v *openVault) firstListing(p *listPass) time.Time {
 // finishListing records where a reading stands and what it found.
 func (v *openVault) finishListing(st index.ListingState, p *listPass, complete bool) {
 	ctx, src := v.ctx, p.src
+	v.mu.Lock()
+	v.caughtUp = true
+	v.mu.Unlock()
 	if rev, err := v.db.SetListingState(ctx, src.ID, st); err == nil {
 		v.s.changed(rev)
 	}

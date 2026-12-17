@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 
@@ -212,6 +213,50 @@ func (s *VaultService) OpenOnGitHub(ctx context.Context, id int64) error {
 		return fail(domain.NewProblem(domain.CodeOpenFailed, domain.ScopeRepo, "That repo's name looks wrong.", r.FullName))
 	}
 	return s.app.Browser.OpenURL("https://github.com/" + r.FullName)
+}
+
+// Activity returns a page of Activity, newest first; before is the
+// previous page's cursor, or 0.
+func (s *VaultService) Activity(ctx context.Context, before int64) (index.ActivityPage, error) {
+	p, prob := s.svc.Activity(ctx, before, 100)
+	return p, fail(prob)
+}
+
+// UpdateNow checks the given repos now, or with none, the whole vault.
+func (s *VaultService) UpdateNow(ctx context.Context, ids []int64) error {
+	return fail(s.svc.UpdateNow(ctx, ids))
+}
+
+// Pause pauses updates for an hour, until tomorrow, or until resumed.
+func (s *VaultService) Pause(ctx context.Context, choice vault.PauseChoice) (time.Time, error) {
+	until, prob := s.svc.Pause(ctx, choice)
+	return until, fail(prob)
+}
+
+// Resume ends a pause.
+func (s *VaultService) Resume(ctx context.Context) error {
+	return fail(s.svc.Resume(ctx))
+}
+
+// SwitchToGitHubsVersion moves a rewritten repo's folder to GitHub's version.
+func (s *VaultService) SwitchToGitHubsVersion(ctx context.Context, id int64) error {
+	return fail(s.svc.SwitchToGitHubsVersion(ctx, id))
+}
+
+// MoveFolder gives a renamed repo's folder its new name.
+func (s *VaultService) MoveFolder(ctx context.Context, id int64) error {
+	return fail(s.svc.MoveFolder(ctx, id))
+}
+
+// Settings returns the Behaviour settings.
+func (s *VaultService) Settings() vault.Settings {
+	return s.svc.Settings()
+}
+
+// UpdateSettings changes the Behaviour settings.
+func (s *VaultService) UpdateSettings(patch vault.SettingsPatch) (vault.Settings, error) {
+	st, prob := s.svc.UpdateSettings(patch)
+	return st, fail(prob)
 }
 
 // ReportError writes an error from the window to StarVault's log, so a

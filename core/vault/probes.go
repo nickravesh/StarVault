@@ -30,7 +30,7 @@ func (v *openVault) startProbes(now time.Time) {
 	for _, p := range due {
 		v.mu.Lock()
 		_, busy := v.active[p.RepoID]
-		if busy || v.probing[p.RepoID] || len(v.probing) >= maxProbes {
+		if busy || v.probing[p.RepoID] || v.locked[p.RepoID] || len(v.probing) >= maxProbes {
 			v.mu.Unlock()
 			continue
 		}

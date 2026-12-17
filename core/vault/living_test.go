@@ -529,3 +529,139 @@ func TestDiskPauseNotifiesOnce(t *testing.T) {
 		t.Errorf("one disk notification: %q", got)
 	}
 }
+
+func TestTryAgainIgnoresTheRetryWait(t *testing.T) {
+	w := newWorld(t, 3, nil)
+	s, _ := w.living(t, nil)
+	w.keepAll(t, s, 3)
+	w.fx.Remove("owner2/repo2")
+	w.gh.Touch(102, time.Now())
+	waitFor(t, "a problem", 20*time.Second, func() bool { return repoNamed(t, s, "owner2/repo2").ProblemCode != "" })
+	rv := repoNamed(t, s, "owner2/repo2")
+	if rv.NextAttemptAt.Before(time.Now().Add(30 * time.Second)) {
+		t.Fatalf("the retry should wait about a minute: %v", rv.NextAttemptAt)
+	}
+	if err := w.fx.Add(testsupport.FixtureSpec{FullName: "owner2/repo2", Commits: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if prob := s.UpdateNow(ctx, []int64{rv.ID}); prob != nil {
+		t.Fatal(prob)
+	}
+	waitFor(t, "fixed by Try again", 10*time.Second, func() bool { return repoNamed(t, s, "owner2/repo2").ProblemCode == "" })
+}
+
+func TestPauseStopsUpdatesUntilResumed(t *testing.T) {
+	w := newWorld(t, 3, nil)
+	s, _ := w.living(t, nil)
+	w.keepAll(t, s, 3)
+	until, prob := s.Pause(ctx, PauseHour)
+	if prob != nil || until.Before(time.Now().Add(59*time.Minute)) {
+		t.Fatalf("%v %v", until, prob)
+	}
+	if sum, _ := s.Summary(ctx); !sum.PausedUntil.Equal(until) {
+		t.Errorf("summary paused until %v", sum.PausedUntil)
+	}
+	if st := s.Settings(); !st.PausedUntil.Equal(until) {
+		t.Error("the pause is remembered across launches")
+	}
+	calls := len(w.gh.CallLog())
+	tip, _ := w.fx.Push("owner0/repo0", "main")
+	w.gh.Touch(100, time.Now())
+	time.Sleep(time.Second)
+	if n := len(w.gh.CallLog()); n != calls {
+		t.Errorf("paused means no requests: %d more", n-calls)
+	}
+	if prob := s.Resume(ctx); prob != nil {
+		t.Fatal(prob)
+	}
+	path := repoNamed(t, s, "owner0/repo0").Path
+	waitFor(t, "updated after resuming", 20*time.Second, func() bool { return gitAt(t, path, "rev-parse", "HEAD") == tip })
+	if _, prob := s.Pause(ctx, "forever and ever"); prob == nil {
+		t.Error("unknown pauses are refused")
+	}
+}
+
+func TestSwitchToGitHubsVersion(t *testing.T) {
+	w := newWorld(t, 3, nil)
+	s, _ := w.living(t, nil)
+	w.keepAll(t, s, 3)
+	w.fx.Rewrite("owner0/repo0", "main", 0)
+	w.gh.Touch(100, time.Now())
+	waitFor(t, "rewritten", 20*time.Second, func() bool {
+		return repoNamed(t, s, "owner0/repo0").FolderState == gitengine.FolderRewritten
+	})
+	rv := repoNamed(t, s, "owner0/repo0")
+	if prob := s.SwitchToGitHubsVersion(ctx, rv.ID); prob != nil {
+		t.Fatal(prob)
+	}
+	rv = repoNamed(t, s, "owner0/repo0")
+	if rv.FolderState != "" || gitAt(t, rv.Path, "rev-parse", "HEAD") != w.fx.Head("owner0/repo0", "main") {
+		t.Errorf("switched: %q", rv.FolderState)
+	}
+	// With changes of the user's, it refuses and keeps them.
+	w.fx.Rewrite("owner0/repo0", "main", 0)
+	w.gh.Touch(100, time.Now().Add(time.Second))
+	waitFor(t, "rewritten again", 20*time.Second, func() bool {
+		return repoNamed(t, s, "owner0/repo0").FolderState == gitengine.FolderRewritten
+	})
+	os.WriteFile(filepath.Join(rv.Path, "mine.txt"), []byte("mine"), 0o644)
+	if prob := s.SwitchToGitHubsVersion(ctx, rv.ID); prob == nil || prob.Code != domain.CodeFolderBusy {
+		t.Fatalf("must refuse a folder with changes: %v", prob)
+	}
+	if b, _ := os.ReadFile(filepath.Join(rv.Path, "mine.txt")); string(b) != "mine" {
+		t.Error("the user's file must stay")
+	}
+}
+
+func TestMoveFolderAfterRename(t *testing.T) {
+	w := newWorld(t, 3, nil)
+	s, _ := w.living(t, nil)
+	w.keepAll(t, s, 3)
+	old := repoNamed(t, s, "owner0/repo0")
+	w.fx.Rename("owner0/repo0", "neworg/engine")
+	w.gh.Rename(100, "neworg/engine")
+	waitFor(t, "renamed", 20*time.Second, func() bool { return repoNamed(t, s, "neworg/engine").PreviousName == "owner0/repo0" })
+	if prob := s.MoveFolder(ctx, old.ID); prob != nil {
+		t.Fatal(prob)
+	}
+	rv := repoNamed(t, s, "neworg/engine")
+	if rv.PreviousName != "" || rv.Folder != "neworg/engine" || rv.Path != filepath.Join(w.vaultDir, "neworg", "engine") {
+		t.Errorf("moved: %q %q %q", rv.PreviousName, rv.Folder, rv.Path)
+	}
+	if _, err := os.Stat(old.Path); !os.IsNotExist(err) {
+		t.Error("the old folder should be gone")
+	}
+	if sc, err := gitengine.ReadSidecar(rv.Path); err != nil || sc.FullName != "neworg/engine" {
+		t.Errorf("sidecar %+v %v", sc, err)
+	}
+	if prob := s.MoveFolder(ctx, old.ID); prob == nil {
+		t.Error("moving again has nothing to do")
+	}
+	// It keeps updating in its new place.
+	tip, _ := w.fx.Push("neworg/engine", "main")
+	w.gh.Touch(100, time.Now())
+	waitFor(t, "updated in the new folder", 20*time.Second, func() bool { return gitAt(t, rv.Path, "rev-parse", "HEAD") == tip })
+}
+
+func TestSettings(t *testing.T) {
+	w := newWorld(t, 1, nil)
+	s, notes := w.living(t, nil)
+	st := s.Settings()
+	if st.KeepRunning != nil || !st.Notifications || st.StartAtLogin {
+		t.Fatalf("defaults %+v", st)
+	}
+	yes, no := true, false
+	st, prob := s.UpdateSettings(SettingsPatch{KeepRunning: &yes, StartAtLogin: &yes, Notifications: &no})
+	if prob != nil || st.KeepRunning == nil || !*st.KeepRunning || !st.StartAtLogin || st.Notifications {
+		t.Fatalf("patched %+v %v", st, prob)
+	}
+	s.UpdateSettings(SettingsPatch{StartAtLogin: &no})
+	s2, _ := w.living(t, nil)
+	if got := s2.Settings(); got.KeepRunning == nil || got.StartAtLogin || got.Notifications {
+		t.Errorf("remembered %+v", got)
+	}
+	s.deliver([]notice{{kind: noticeGone, repo: "a/b"}})
+	if len(notes.all()) != 0 {
+		t.Error("notifications off means none")
+	}
+}

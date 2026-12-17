@@ -186,6 +186,7 @@ func (v *openVault) fill(now time.Time) {
 	if err != nil {
 		return
 	}
+	v.noteCaughtUp(len(changed) == 0 && running == 0)
 	for _, w := range changed {
 		if !v.start(w, classChanged, now) {
 			return
@@ -225,12 +226,27 @@ func (v *openVault) fill(now time.Time) {
 	}
 }
 
+// noteCaughtUp ends "catching up" once a star list was read since opening
+// and nothing changed is waiting or running.
+func (v *openVault) noteCaughtUp(idle bool) {
+	v.mu.Lock()
+	done := v.quitGap != nil && v.caughtUp && idle
+	if done {
+		v.quitGap = nil
+	}
+	v.mu.Unlock()
+	if done {
+		rev, _ := v.db.Revision(context.Background())
+		v.s.changed(rev)
+	}
+}
+
 // start reserves room and begins one operation. It returns false when
 // nothing more should start this pass (no room on disk).
 func (v *openVault) start(w index.Work, class int, now time.Time) bool {
 	v.mu.Lock()
 	_, busy := v.active[w.RepoID]
-	busy = busy || v.probing[w.RepoID]
+	busy = busy || v.probing[w.RepoID] || v.locked[w.RepoID]
 	v.mu.Unlock()
 	if busy {
 		return true

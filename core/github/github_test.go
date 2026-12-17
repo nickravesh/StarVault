@@ -179,3 +179,55 @@ func TestLastPage(t *testing.T) {
 		t.Errorf("empty = %d", n)
 	}
 }
+
+func TestRepository(t *testing.T) {
+	f := testsupport.NewFakeGitHub()
+	defer f.Close()
+	f.AddRepo(&testsupport.FakeRepo{ID: 1, FullName: "o/a", DefaultBranch: "main", PushedAt: time.Now()})
+	f.AddRepo(&testsupport.FakeRepo{ID: 2, FullName: "o/b", DefaultBranch: "main"})
+	f.AddRepo(&testsupport.FakeRepo{ID: 3, FullName: "o/c", DefaultBranch: "main", Disabled: true})
+	c := New(Options{BaseURL: f.URL(), UserAgent: "StarVault/test"})
+	ctx := context.Background()
+
+	r, prob := c.Repository(ctx, 1)
+	if prob != nil || r.State != RepoPresent || r.Repo.FullName != "o/a" || r.Repo.ID != 1 {
+		t.Fatalf("present: %+v %v", r, prob)
+	}
+	f.Rename(1, "new/a")
+	if r, _ := c.Repository(ctx, 1); r.Repo.FullName != "new/a" {
+		t.Fatalf("renamed: %+v", r)
+	}
+	f.Delete(2)
+	if r, prob := c.Repository(ctx, 2); prob != nil || r.State != RepoGone {
+		t.Fatalf("gone: %+v %v", r, prob)
+	}
+	if r, prob := c.Repository(ctx, 99); prob != nil || r.State != RepoGone {
+		t.Fatalf("never existed: %+v %v", r, prob)
+	}
+	f.Restore(2)
+	f.BlockRepo(2, "dmca")
+	if r, prob := c.Repository(ctx, 2); prob != nil || r.State != RepoBlocked || r.Reason != "dmca" {
+		t.Fatalf("blocked: %+v %v", r, prob)
+	}
+	if r, prob := c.Repository(ctx, 3); prob != nil || r.State != RepoBlocked || r.Reason != "tos" {
+		t.Fatalf("disabled: %+v %v", r, prob)
+	}
+	// Answers that say nothing are problems, never "gone".
+	f.Fail5xx(1)
+	if _, prob := c.Repository(ctx, 1); prob == nil || prob.Code != domain.CodeGitHubFailed {
+		t.Fatalf("5xx: %v", prob)
+	}
+	f.SecondaryLimit(1)
+	if _, prob := c.Repository(ctx, 1); prob == nil || prob.Code != domain.CodeRateLimited {
+		t.Fatalf("secondary limit: %v", prob)
+	}
+	// The secondary limit's Retry-After holds back further requests.
+	calls := len(f.CallLog())
+	if _, prob := c.Repository(ctx, 1); prob == nil || prob.Code != domain.CodeRateLimited || len(f.CallLog()) != calls {
+		t.Fatalf("governor after Retry-After: %v", prob)
+	}
+	time.Sleep(1100 * time.Millisecond)
+	if r, prob := c.Repository(ctx, 1); prob != nil || r.State != RepoPresent {
+		t.Fatalf("after Retry-After: %+v %v", r, prob)
+	}
+}

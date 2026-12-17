@@ -1,4 +1,5 @@
-// Package github talks to GitHub's REST API: profile lookups and star lists.
+// Package github talks to GitHub's REST API: profile lookups, star lists and
+// repositories by id.
 // It only reads public data, sends an honest User-Agent, uses conditional
 // requests, and stops before GitHub's rate limit rather than after
 // (system design §3.8, assumptions G1–G5).
@@ -224,9 +225,78 @@ func (a apiRepo) toDomain() domain.UpstreamRepo {
 	return r
 }
 
-// get performs one GET, honouring and recording the rate limit. A 304 is
-// returned as a response, not a problem.
-func (c *Client) get(ctx context.Context, path, accept, etag string) (*http.Response, *domain.Problem) {
+// RepoState is what GET /repositories/{id} says about a repo.
+type RepoState string
+
+const (
+	RepoPresent RepoState = "present" // 200; the repo may have a new name
+	RepoGone    RepoState = "gone"    // 404: deleted, made private or never existed
+	RepoBlocked RepoState = "blocked" // 451, or 403 with a block object (G6)
+)
+
+// RepoLookup is the answer about one repo.
+type RepoLookup struct {
+	State RepoState
+	Repo  domain.UpstreamRepo // set when present
+	// Reason is GitHub's block reason (for example "dmca"), when blocked.
+	Reason string
+}
+
+// Repository looks a repo up by its numeric id, which survives renames and
+// transfers (G7). Answers that say nothing about the repo (5xx, 429, a 403
+// without a block, network errors) come back as a problem: the caller tries
+// again later and never treats them as gone (system design §3.2).
+func (c *Client) Repository(ctx context.Context, id int64) (RepoLookup, *domain.Problem) {
+	path := "/repositories/" + strconv.FormatInt(id, 10)
+	resp, prob := c.do(ctx, path, "", "")
+	if prob != nil {
+		return RepoLookup{}, prob
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK:
+		var a apiRepo
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&a); err != nil || a.ID != id || !ValidFullName(a.FullName) {
+			return RepoLookup{}, domain.NewProblem(domain.CodeGitHubFailed, domain.ScopeRepo, "GitHub sent a reply StarVault couldn't read.", fmt.Sprintf("decode %s: %v", path, err))
+		}
+		return RepoLookup{State: RepoPresent, Repo: a.toDomain()}, nil
+	case http.StatusNotFound:
+		return RepoLookup{State: RepoGone}, nil
+	case http.StatusUnavailableForLegalReasons, http.StatusForbidden:
+		var body struct {
+			Block *struct {
+				Reason string `json:"reason"`
+			} `json:"block"`
+		}
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		_ = json.Unmarshal(raw, &body)
+		if body.Block != nil {
+			reason := body.Block.Reason
+			if reason == "" {
+				reason = "blocked"
+			}
+			return RepoLookup{State: RepoBlocked, Reason: reason}, nil
+		}
+		if p := c.limitProblem(resp); p != nil {
+			return RepoLookup{}, p
+		}
+		return RepoLookup{}, domain.NewProblem(domain.CodeGitHubFailed, domain.ScopeRepo, "GitHub refused the request.", fmt.Sprintf("%d from %s: %s", resp.StatusCode, path, raw))
+	case http.StatusTooManyRequests:
+		if p := c.limitProblem(resp); p != nil {
+			return RepoLookup{}, p
+		}
+		fallthrough
+	default:
+		p := domain.NewProblem(domain.CodeGitHubFailed, domain.ScopeRepo, "GitHub had a problem. StarVault will try again.", fmt.Sprintf("%d from %s", resp.StatusCode, path))
+		p.Retry = domain.Retry{Kind: "auto", At: c.now().Add(time.Minute)}
+		return RepoLookup{}, p
+	}
+}
+
+// do performs one GET, honouring and recording the rate limit, and returns
+// the response whatever its status. Problems are only the governor's and
+// the network's.
+func (c *Client) do(ctx context.Context, path, accept, etag string) (*http.Response, *domain.Problem) {
 	if p := c.governor(); p != nil {
 		return nil, p
 	}
@@ -251,6 +321,16 @@ func (c *Client) get(ctx context.Context, path, accept, etag string) (*http.Resp
 		return nil, offline(err)
 	}
 	c.recordLimit(resp.Header)
+	return resp, nil
+}
+
+// get performs one GET, honouring and recording the rate limit. A 304 is
+// returned as a response, not a problem.
+func (c *Client) get(ctx context.Context, path, accept, etag string) (*http.Response, *domain.Problem) {
+	resp, prob := c.do(ctx, path, accept, etag)
+	if prob != nil {
+		return nil, prob
+	}
 	switch {
 	case resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusNotModified:
 		return resp, nil

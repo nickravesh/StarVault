@@ -143,6 +143,13 @@ func hardening(hooksDir string, allowFile bool) []string {
 		"fetch.fsck.missingEmail=ignore",
 		"fetch.fsck.missingNameBeforeEmail=ignore",
 		"fetch.fsck.badEmail=ignore",
+		// Fetches touch only the refspecs StarVault gives (ADR-005, K3).
+		"fetch.prune=false",
+		"fetch.pruneTags=false",
+		"fetch.recurseSubmodules=false",
+		"fetch.writeCommitGraph=false",
+		"remote.origin.prune=false",
+		"remote.origin.pruneTags=false",
 		// Never discard anything (K9).
 		"gc.auto=0",
 		"maintenance.auto=false",

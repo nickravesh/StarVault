@@ -57,7 +57,7 @@ func (e *Engine) Clone(ctx context.Context, req CloneRequest) (CloneResult, erro
 		args = append(args, "--depth", "1", "--single-branch")
 	}
 	args = append(args, "--", e.CloneURL(req.FullName), req.Dir)
-	if err := e.runWithProgress(ctx, req.Progress, args...); err != nil {
+	if err := e.runWithProgress(ctx, "", req.Progress, args...); err != nil {
 		return res, classify(err)
 	}
 	if err := e.recordBaseline(ctx, req.Dir); err != nil {
@@ -179,8 +179,8 @@ var (
 )
 
 // runWithProgress runs git, parsing --progress output from stderr.
-func (e *Engine) runWithProgress(ctx context.Context, report func(Progress), args ...string) error {
-	cmd := e.command(ctx, "", args...)
+func (e *Engine) runWithProgress(ctx context.Context, dir string, report func(Progress), args ...string) error {
+	cmd := e.command(ctx, dir, args...)
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
 		return err
@@ -263,7 +263,10 @@ func (r *ring) add(s string) {
 func (r *ring) String() string { return strings.Join(r.lines, "\n") }
 
 // classify turns a git failure into a problem with a user sentence.
-func classify(err error) error {
+func classify(err error) error { return classifyAs(err, "download") }
+
+// classifyAs is classify for a download or an update.
+func classifyAs(err error, what string) error {
 	var p *domain.Problem
 	if errors.As(err, &p) {
 		return p
@@ -281,18 +284,23 @@ func classify(err error) error {
 		return pr
 	case strings.Contains(low, "repository not found"), strings.Contains(low, "authentication failed"),
 		strings.Contains(low, "could not read username"), strings.Contains(low, "returned error: 401"),
-		strings.Contains(low, "returned error: 403"), strings.Contains(low, "returned error: 404"):
+		strings.Contains(low, "returned error: 404"), strings.Contains(low, "does not appear to be a git repository"):
 		// GitHub answers like this for repos it won't show (G8).
-		return domain.NewProblem(domain.CodeGitFailed, domain.ScopeRepo, "GitHub didn't let StarVault download this repo. It may have been deleted or made private.", detail)
+		return domain.NewProblem(domain.CodeGitNotFound, domain.ScopeRepo, "GitHub didn't let StarVault "+what+" this repo. It may have been deleted or made private.", detail)
+	case strings.Contains(low, "returned error: 403"):
+		return domain.NewProblem(domain.CodeGitFailed, domain.ScopeRepo, "GitHub refused the "+what+". StarVault will try again.", detail)
 	case strings.Contains(low, "early eof"), strings.Contains(low, "rpc failed"), strings.Contains(low, "unexpected disconnect"),
-		strings.Contains(low, "operation too slow"), strings.Contains(low, "transfer closed"):
-		return domain.NewProblem(domain.CodeGitFailed, domain.ScopeRepo, "GitHub closed the connection. StarVault will try again.", detail)
+		strings.Contains(low, "transfer closed"), strings.Contains(low, "returned error: 429"), strings.Contains(low, "returned error: 5"),
+		strings.Contains(low, "connection reset"):
+		return domain.NewProblem(domain.CodeGitThrottled, domain.ScopeRepo, "GitHub closed the connection. StarVault will try again.", detail)
+	case strings.Contains(low, "operation too slow"):
+		return domain.NewProblem(domain.CodeGitFailed, domain.ScopeRepo, "The connection to GitHub stalled. StarVault will try again.", detail)
 	case strings.Contains(low, "no space left"), strings.Contains(low, "disk quota"):
 		return domain.NewProblem(domain.CodeDiskMargin, domain.ScopeVault, "The disk is full. Downloads are paused.", detail)
 	case strings.Contains(low, "fsck error"), strings.Contains(low, "invalid path"), strings.Contains(low, "is not a valid"):
 		return domain.NewProblem(domain.CodeGitFailed, domain.ScopeRepo, "This repo contains something unsafe, so StarVault didn't keep it.", detail)
 	default:
-		return domain.NewProblem(domain.CodeGitFailed, domain.ScopeRepo, "The download failed. StarVault will try again.", detail)
+		return domain.NewProblem(domain.CodeGitFailed, domain.ScopeRepo, "The "+what+" failed. StarVault will try again.", detail)
 	}
 }
 

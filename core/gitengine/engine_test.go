@@ -151,7 +151,7 @@ func TestMissingRepo(t *testing.T) {
 	e, _ := setup(t)
 	_, err := e.Clone(context.Background(), CloneRequest{FullName: "no/such", History: domain.HistoryFull, Dir: filepath.Join(t.TempDir(), "s")})
 	var p *domain.Problem
-	if !errors.As(err, &p) || p.Code != domain.CodeGitFailed {
+	if !errors.As(err, &p) || p.Code != domain.CodeGitNotFound {
 		t.Fatalf("got %v", err)
 	}
 }

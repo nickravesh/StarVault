@@ -16,15 +16,23 @@ const (
 	CodeInvalidLogin = "input.login"
 	CodeInvalidPath  = "input.path"
 	CodeGitFailed    = "git.failed"
-	CodeGitMissing   = "git.missing"
-	CodeDiskMargin   = "disk.margin"
-	CodeVaultExists  = "vault.exists"
-	CodeVaultMissing = "vault.missing"
-	CodeVaultNewer   = "vault.newerFormat"
-	CodeNoVault      = "vault.none"
-	CodeRepoNotFound = "repo.notFound"
-	CodeOpenFailed   = "open.failed"
-	CodeInternal     = "internal"
+	// CodeGitNotFound means GitHub refused the transfer as it does for repos
+	// it won't show (G8). It triggers the disappearance check.
+	CodeGitNotFound = "git.notFound"
+	// CodeGitThrottled means GitHub closed or refused the transfer the way it
+	// does under load (G10). Adaptive concurrency backs off on it.
+	CodeGitThrottled  = "git.throttled"
+	CodeFolderMissing = "repo.folderMissing"
+	CodeFolderBusy    = "repo.folderBusy"
+	CodeGitMissing    = "git.missing"
+	CodeDiskMargin    = "disk.margin"
+	CodeVaultExists   = "vault.exists"
+	CodeVaultMissing  = "vault.missing"
+	CodeVaultNewer    = "vault.newerFormat"
+	CodeNoVault       = "vault.none"
+	CodeRepoNotFound  = "repo.notFound"
+	CodeOpenFailed    = "open.failed"
+	CodeInternal      = "internal"
 )
 
 // Scope says what a problem is about.

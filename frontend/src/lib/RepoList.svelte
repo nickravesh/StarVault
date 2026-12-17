@@ -20,7 +20,9 @@
     onselect: (id: number) => void;
     onopen: () => void;
     onsort: (s: Sort) => void;
-    onpage: (total: number, notes: string[]) => void;
+    /** onpage reports each block as it loads: the total and notes (the same
+     * for every block of a query) and the index revision the rows reflect. */
+    onpage: (total: number, notes: string[], revision: number) => void;
   };
   let { query, sort, revision, selectedId, progress, onselect, onopen, onsort, onpage }: Props = $props();
 
@@ -33,6 +35,9 @@
   let height = $state(0);
   let total = $state(0);
   const blocks = new SvelteMap<number, RepoRow[]>();
+  // The revision each block was read at, so an older answer that arrives
+  // late never replaces newer rows.
+  const blockRevision = new Map<number, number>();
   const inflight = new Set<number>();
   let generation = 0;
   let loadedRevision = -1;
@@ -46,10 +51,11 @@
     inflight.add(block);
     try {
       const page = await VS.ListRepos({ query, sort, offset: block * BLOCK, limit: BLOCK });
-      if (gen !== generation) return;
+      if (gen !== generation || (blockRevision.get(block) ?? -1) > page.revision) return;
+      blockRevision.set(block, page.revision);
       total = page.total;
       blocks.set(block, page.rows ?? []);
-      if (block === 0) onpage(page.total, page.notes ?? []);
+      onpage(page.total, page.notes ?? [], page.revision);
     } catch {
       // Leave the block empty; the next change or scroll tries again.
     } finally {
@@ -63,6 +69,7 @@
     void sort;
     generation++;
     blocks.clear();
+    blockRevision.clear();
     inflight.clear();
     loadedRevision = -1;
     total = 0;
@@ -78,7 +85,12 @@
     loadedRevision = rev;
     const gen = generation;
     const keep = new Set(visibleBlocks());
-    for (const b of [...blocks.keys()]) if (!keep.has(b)) blocks.delete(b);
+    for (const b of [...blocks.keys()]) {
+      if (!keep.has(b)) {
+        blocks.delete(b);
+        blockRevision.delete(b);
+      }
+    }
     inflight.clear();
     for (const b of keep) load(b, gen);
   });

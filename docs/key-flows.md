@@ -51,7 +51,7 @@ sequenceDiagram
 8. Write `settings.json` with `lastVault` (`core/vault/create.go:270`).
 9. `start` (`core/vault/create.go:398`): create the git engine for this vault (find git, write its config with this vault as a safe directory, require git ≥ 2.40) and the disk guard, then start the reconciler. Its first pass starts a listing that continues from the page after the estimate's last. Then emit a change.
 
-The window switches to the library with `firstRun` set (`frontend/src/lib/Welcome.svelte:116`). While a listing runs, the summary line says *Finding your stars… N so far* (`frontend/src/lib/summary.ts:40`). When the first repo turns Safe, the library selects it and the detail pane says *Try it: press Return to open …*.
+The window switches to the library with `firstRun` set (`frontend/src/lib/Welcome.svelte:116`). While a listing runs, the summary line says *Finding your stars… N so far* (`frontend/src/lib/summary.ts:40`). When the first repo turns Safe, the library selects it, scrolls it into view, and the detail pane says *Try it: press Return to open …*. The hint waits until the list's rows are at least as new as the summary that counted the Safe repo, since the list refetches its rows only after the summary moves the revision (`frontend/src/lib/Library.svelte:100`).
 
 The listing goroutine reads the rest of the star list newest star first, one page at a time. It upserts each page and, when a page changed anything, emits a change and kicks the reconciler, so downloads start while later pages still load (`core/vault/listing.go:22`, `core/vault/listing.go:66`).
 

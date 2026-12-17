@@ -40,6 +40,10 @@
   let openers = $state<Opener[]>([]);
   let hintFor = $state<number | null>(null);
   let hintDone = false;
+  // The revision at which the summary first counted a Safe repo. The hint
+  // waits until the list's rows are at least that new: before then they
+  // still show that repo as Updating, and the hint couldn't find it on screen.
+  let hintRevision: number | null = null;
   let samples: Sample[] = [];
   let bannerSeen = $state(0);
   let view = $state<"library" | "activity">("library");
@@ -84,7 +88,9 @@
       const now = Date.now();
       samples = [...samples.filter((x) => now - x.t < 60_000), { t: now, kept: s.counts.keptBytes }];
       for (const id of [...progress.keys()]) if (!s.active.includes(id)) progress.delete(id);
-      if (firstRun && !hintDone && (s.counts.byStatus[Status.StatusSafe] ?? 0) > 0) showHint();
+      if (firstRun && !hintDone && hintRevision === null && (s.counts.byStatus[Status.StatusSafe] ?? 0) > 0) {
+        hintRevision = s.revision;
+      }
     } catch {
       // The next change event tries again.
     }
@@ -407,9 +413,10 @@
         onselect={select}
         onopen={open}
         onsort={(s) => (sort = s)}
-        onpage={(t, n) => {
+        onpage={(t, n, rev) => {
           total = t;
           notes = n;
+          if (!hintDone && hintRevision !== null && rev >= hintRevision) showHint();
         }}
       />
       {#if emptyText}

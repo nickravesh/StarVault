@@ -212,7 +212,7 @@ func (s *Service) CreateVault(ctx context.Context, path, login string) (VaultInf
 		db.Close()
 		return VaultInfo{}, domain.Internal(err)
 	}
-	_ = db.AddActivity(ctx, "vaultCreated", 0, src.ID, map[string]any{"path": clean}, now)
+	_, _ = db.AddActivity(ctx, "vaultCreated", 0, src.ID, map[string]any{"path": clean}, now)
 	// Reuse what the welcome screen already fetched.
 	pages := s.takePages(profile.Login)
 	complete := false
@@ -221,7 +221,7 @@ func (s *Service) CreateVault(ctx context.Context, path, login string) (VaultInf
 			db.Close()
 			return VaultInfo{}, domain.Internal(err)
 		}
-		_ = db.SetPageETag(ctx, src.ID, i+1, sp.ETag)
+		_ = db.RecordPage(ctx, src.ID, i+1, sp.ETag, githubIDs(sp.Repos), now)
 		if len(sp.Repos) < domain.StarsPerPage || (sp.LastPage > 0 && i+1 >= sp.LastPage) {
 			complete = true
 		}

@@ -51,7 +51,8 @@ func (v *openVault) listSource(src index.Source, page int) {
 		}
 		v.clearProblem(domain.CodeRateLimited, domain.CodeOffline, domain.CodeGitHubFailed)
 		now := v.s.cfg.Now()
-		ids, rev, err := v.db.UpsertStars(v.ctx, src.ID, sp.Repos, now)
+		res, rev, err := v.db.UpsertStars(v.ctx, src.ID, sp.Repos, now)
+		ids := res.Changed
 		if err != nil {
 			if v.ctx.Err() != nil {
 				return
@@ -60,9 +61,7 @@ func (v *openVault) listSource(src index.Source, page int) {
 			v.sleep(v.s.cfg.Recheck)
 			continue
 		}
-		if sp.ETag != "" {
-			_ = v.db.SetPageETag(v.ctx, src.ID, page, sp.ETag)
-		}
+		_ = v.db.RecordPage(v.ctx, src.ID, page, sp.ETag, githubIDs(sp.Repos), now)
 		if len(ids) > 0 {
 			v.s.changed(rev, ids...)
 			v.kick()
@@ -78,7 +77,7 @@ func (v *openVault) listSource(src index.Source, page int) {
 		if last {
 			rev, err := v.db.MarkListingComplete(context.Background(), src.ID, now)
 			if err == nil {
-				_ = v.db.AddActivity(context.Background(), "listingComplete", 0, src.ID, map[string]any{"pages": page}, now)
+				_, _ = v.db.AddActivity(context.Background(), "listingComplete", 0, src.ID, map[string]any{"pages": page}, now)
 				v.s.changed(rev)
 			}
 			v.finishListing(src.ID)

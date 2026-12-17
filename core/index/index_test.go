@@ -59,18 +59,18 @@ func TestUpsertStars(t *testing.T) {
 		t.Fatal(err)
 	}
 	page := []domain.UpstreamRepo{repo(1, "a/small", 100), repo(2, "b/big", 2<<20), repo(3, "c/huge", 9<<20)}
-	changed, rev1, err := db.UpsertStars(ctx, src.ID, page, now)
-	if err != nil || len(changed) != 3 {
-		t.Fatalf("changed=%v err=%v", changed, err)
+	res, rev1, err := db.UpsertStars(ctx, src.ID, page, now)
+	if err != nil || len(res.Changed) != 3 || len(res.New) != 3 {
+		t.Fatalf("changed=%+v err=%v", res, err)
 	}
-	changed, rev2, _ := db.UpsertStars(ctx, src.ID, page, now)
-	if len(changed) != 0 || rev2 != rev1 {
-		t.Fatalf("unchanged page should change nothing: %v rev %d→%d", changed, rev1, rev2)
+	res, rev2, _ := db.UpsertStars(ctx, src.ID, page, now)
+	if len(res.Changed) != 0 || len(res.New) != 0 || rev2 != rev1 {
+		t.Fatalf("unchanged page should change nothing: %+v rev %d→%d", res, rev1, rev2)
 	}
 	page[0].Description = "now described"
-	changed, rev3, _ := db.UpsertStars(ctx, src.ID, page, now)
-	if len(changed) != 1 || rev3 != rev1+1 {
-		t.Fatalf("one change expected: %v rev %d→%d", changed, rev1, rev3)
+	res, rev3, _ := db.UpsertStars(ctx, src.ID, page, now)
+	if len(res.Changed) != 1 || rev3 != rev1+1 {
+		t.Fatalf("one change expected: %+v rev %d→%d", res, rev1, rev3)
 	}
 	p, err := db.ListRepos(ctx, ListRequest{Sort: SortName}, now)
 	if err != nil {
@@ -287,7 +287,7 @@ func TestDownloadLifecycle(t *testing.T) {
 	if len(next) != 2 {
 		t.Fatalf("in-flight repo must be skipped: %+v", next)
 	}
-	if _, err := db.FinishDownload(ctx, tiny.RepoID, "o/tiny", 12345, domain.HistoryFull, now); err != nil {
+	if _, err := db.FinishDownload(ctx, tiny.RepoID, CopyFacts{Folder: "o/tiny", DiskBytes: 12345, History: domain.HistoryFull}, now); err != nil {
 		t.Fatal(err)
 	}
 	d, err := db.Repo(ctx, tiny.RepoID, now)

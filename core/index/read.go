@@ -50,6 +50,14 @@ type RepoRow struct {
 	Stars          int       `json:"stars"`
 	Archived       bool      `json:"archived"`
 	ProblemCode    string    `json:"problemCode"`
+	// FolderState is "" when the folder shows GitHub's version, otherwise
+	// why it doesn't (system design §3.6).
+	FolderState string `json:"folderState"`
+	// PreviousName is the name the folder still has after a rename.
+	PreviousName string `json:"previousName"`
+	// Unstarred is set when the repo has left every source ("No longer
+	// starred · kept").
+	Unstarred bool `json:"unstarred"`
 }
 
 // Page is a page of the library. Offsets let a virtual list fetch any
@@ -71,6 +79,10 @@ const sizeSQL = `(CASE WHEN r.disk_bytes > 0 THEN r.disk_bytes
 var sizeExpr = fmt.Sprintf(sizeSQL, domain.CurrentDiskFactor, domain.FullDiskFactor)
 
 const starredSQL = `(SELECT MAX(m.starred_at) FROM memberships m WHERE m.repo_id = r.id AND m.left_at IS NULL)`
+
+// unstarredSQL is true when a repo belonged to a source and has left all of them.
+const unstarredSQL = `(EXISTS (SELECT 1 FROM memberships m WHERE m.repo_id = r.id)
+	AND NOT EXISTS (SELECT 1 FROM memberships m WHERE m.repo_id = r.id AND m.left_at IS NULL))`
 
 // ListRepos returns one page of the library, filtered by a Find query.
 func (db *DB) ListRepos(ctx context.Context, req ListRequest, now time.Time) (Page, error) {
@@ -121,7 +133,7 @@ func (db *DB) ListRepos(ctx context.Context, req ListRequest, now time.Time) (Pa
 	rows, err := tx.QueryContext(ctx, `
 		SELECT r.id, r.full_name, r.description, r.language, `+status+`, r.history, r.hold,
 			`+sizeExpr+`, r.disk_bytes = 0, r.last_updated_at, `+starredSQL+` AS starred_at, r.upstream_pushed_at,
-			r.stars, r.archived, r.problem_code
+			r.stars, r.archived, r.problem_code, r.folder_state, r.previous_name, `+unstarredSQL+`
 		FROM repos r WHERE `+where+` ORDER BY `+order+` LIMIT `+limit+` OFFSET `+offset, a.list...)
 	if err != nil {
 		return Page{}, err
@@ -131,7 +143,8 @@ func (db *DB) ListRepos(ctx context.Context, req ListRequest, now time.Time) (Pa
 		var row RepoRow
 		var updated, starred, pushed sql.NullString
 		if err := rows.Scan(&row.ID, &row.FullName, &row.Description, &row.Language, &row.Status, &row.History, &row.Hold,
-			&row.SizeBytes, &row.SizeIsEstimate, &updated, &starred, &pushed, &row.Stars, &row.Archived, &row.ProblemCode); err != nil {
+			&row.SizeBytes, &row.SizeIsEstimate, &updated, &starred, &pushed, &row.Stars, &row.Archived, &row.ProblemCode,
+			&row.FolderState, &row.PreviousName, &row.Unstarred); err != nil {
 			return Page{}, err
 		}
 		row.UpdatedAt, row.StarredAt, row.PushedAt = parseTS(updated), parseTS(starred), parseTS(pushed)
@@ -188,7 +201,13 @@ func compileTerm(t query.Term, a *args, status string) (string, error) {
 		case "full-history":
 			return `r.history = 'full'`, nil
 		case "unstarred":
-			return `NOT EXISTS (SELECT 1 FROM memberships m WHERE m.repo_id = r.id AND m.left_at IS NULL)`, nil
+			return unstarredSQL, nil
+		case "changed":
+			return `r.folder_state = 'yourChanges'`, nil
+		case "preserved":
+			return `r.preserved_count > 0`, nil
+		case "lfs":
+			return `r.lfs <> 0`, nil
 		default: // recognised, but no repo has these facts yet
 			return `0`, nil
 		}
@@ -241,6 +260,19 @@ type RepoDetail struct {
 	FirstSeenAt     time.Time `json:"firstSeenAt"`
 	// Sources says where the repo comes from, e.g. "stars:maya-dev" or "added".
 	Sources []string `json:"sources"`
+
+	GoneReason     string    `json:"goneReason"`
+	GoneAt         time.Time `json:"goneAt,omitzero"`
+	FolderBranch   string    `json:"folderBranch"`
+	FolderAt       time.Time `json:"folderAt,omitzero"`
+	RewrittenAt    time.Time `json:"rewrittenAt,omitzero"`
+	LFS            bool      `json:"lfs"`
+	Submodules     int       `json:"submodules"`
+	PreservedBytes int64     `json:"preservedBytes"`
+	PreservedCount int       `json:"preservedCount"`
+	NextCheckAt    time.Time `json:"nextCheckAt,omitzero"`
+	// Preserved lists the preserved versions, newest first.
+	Preserved []PreservedVersion `json:"preserved"`
 }
 
 // ErrNotFound means no repo has the given id.
@@ -252,19 +284,23 @@ func (db *DB) Repo(ctx context.Context, id int64, now time.Time) (RepoDetail, er
 	status := strings.Replace(statusSQL, "?", a.add(cantUpdateCutoff(now)), 1)
 	idArg := a.add(id)
 	var d RepoDetail
-	var updated, starred, pushed, checked, since, first, next sql.NullString
+	var updated, starred, pushed, checked, since, first, next, goneAt, folderAt, rewritten, nextCheck sql.NullString
 	var folder sql.NullString
 	var topics string
 	err := db.r.QueryRowContext(ctx, `
 		SELECT r.id, r.full_name, r.description, r.language, `+status+`, r.history, r.hold,
 			`+sizeExpr+`, r.disk_bytes = 0, r.last_updated_at, `+starredSQL+`, r.upstream_pushed_at, r.stars, r.archived, r.problem_code,
 			r.github_id, r.topics_json, r.default_branch, r.folder, r.fork, r.upstream_size_kb, r.upstream,
-			r.last_checked_at, r.problem_since, r.problem_sentence, r.problem_detail, r.first_seen_at, r.next_attempt_at
+			r.last_checked_at, r.problem_since, r.problem_sentence, r.problem_detail, r.first_seen_at, r.next_attempt_at,
+			r.folder_state, r.previous_name, `+unstarredSQL+`, r.gone_reason, r.gone_at, r.folder_branch, r.folder_commit_at,
+			r.rewritten_at, r.lfs, r.submodules, r.preserved_bytes, r.preserved_count, r.next_check_at
 		FROM repos r WHERE r.id = `+idArg, a.list...).Scan(
 		&d.ID, &d.FullName, &d.Description, &d.Language, &d.Status, &d.History, &d.Hold,
 		&d.SizeBytes, &d.SizeIsEstimate, &updated, &starred, &pushed, &d.Stars, &d.Archived, &d.ProblemCode,
 		&d.GitHubID, &topics, &d.DefaultBranch, &folder, &d.Fork, &d.UpstreamSizeKB, &d.Upstream,
-		&checked, &since, &d.ProblemSentence, &d.ProblemDetail, &first, &next)
+		&checked, &since, &d.ProblemSentence, &d.ProblemDetail, &first, &next,
+		&d.FolderState, &d.PreviousName, &d.Unstarred, &d.GoneReason, &goneAt, &d.FolderBranch, &folderAt,
+		&rewritten, &d.LFS, &d.Submodules, &d.PreservedBytes, &d.PreservedCount, &nextCheck)
 	if errors.Is(err, sql.ErrNoRows) {
 		return d, ErrNotFound
 	}
@@ -274,6 +310,7 @@ func (db *DB) Repo(ctx context.Context, id int64, now time.Time) (RepoDetail, er
 	d.UpdatedAt, d.StarredAt, d.PushedAt = parseTS(updated), parseTS(starred), parseTS(pushed)
 	d.LastCheckedAt, d.ProblemSince, d.FirstSeenAt = parseTS(checked), parseTS(since), parseTS(first)
 	d.NextAttemptAt = parseTS(next)
+	d.GoneAt, d.FolderAt, d.RewrittenAt, d.NextCheckAt = parseTS(goneAt), parseTS(folderAt), parseTS(rewritten), parseTS(nextCheck)
 	d.Folder = folder.String
 	d.Topics = []string{}
 	_ = json.Unmarshal([]byte(topics), &d.Topics)
@@ -296,7 +333,11 @@ func (db *DB) Repo(ctx context.Context, id int64, now time.Time) (RepoDetail, er
 			d.Sources = append(d.Sources, "stars:"+login)
 		}
 	}
-	return d, rows.Err()
+	if err := rows.Err(); err != nil {
+		return d, err
+	}
+	d.Preserved, err = db.PreservedVersions(ctx, id)
+	return d, err
 }
 
 // Counts are the figures behind the summary line.
@@ -312,6 +353,12 @@ type Counts struct {
 	CurrentOnly int `json:"currentOnly"`
 	// CurrentOnlySavedBytes estimates the space current version only saves.
 	CurrentOnlySavedBytes int64 `json:"currentOnlySavedBytes"`
+	// Unstarred counts repos that left every source ("No longer starred").
+	Unstarred int `json:"unstarred"`
+	// LastCheckedAt is when a star list was last read ("checked 12 min ago").
+	LastCheckedAt time.Time `json:"lastCheckedAt,omitzero"`
+	// Updating counts repos with an operation running.
+	Running int `json:"running"`
 }
 
 // Counts returns the summary figures.
@@ -352,7 +399,17 @@ func (db *DB) Counts(ctx context.Context, now time.Time) (Counts, error) {
 			COALESCE(SUM(CASE WHEN r.last_updated_at IS NULL AND r.upstream = 'present'
 				AND NOT (r.hold <> '' AND (r.hold NOT IN ('size', 'runaway') OR r.allowed = '')) THEN `+sizeExpr+` ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN r.history = 'current' AND r.hold = '' THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN r.history = 'current' AND r.hold = '' THEN `+saved+` ELSE 0 END), 0)
-		FROM repos r WHERE r.removed_at IS NULL`).Scan(&c.KeptBytes, &c.RemainingBytes, &c.CurrentOnly, &c.CurrentOnlySavedBytes)
+			COALESCE(SUM(CASE WHEN r.history = 'current' AND r.hold = '' THEN `+saved+` ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN `+unstarredSQL+` THEN 1 ELSE 0 END), 0)
+		FROM repos r WHERE r.removed_at IS NULL`).Scan(&c.KeptBytes, &c.RemainingBytes, &c.CurrentOnly, &c.CurrentOnlySavedBytes, &c.Unstarred)
+	if err != nil {
+		return c, err
+	}
+	var checked sql.NullString
+	if err := tx.QueryRowContext(ctx, `SELECT MAX(last_checked_at) FROM sources WHERE removed_at IS NULL`).Scan(&checked); err != nil {
+		return c, err
+	}
+	c.LastCheckedAt = parseTS(checked)
+	err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM operations`).Scan(&c.Running)
 	return c, err
 }

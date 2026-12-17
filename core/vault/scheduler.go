@@ -236,7 +236,7 @@ func (v *openVault) place(ctx context.Context, d index.Download, staging string,
 		return domain.Internal(err)
 	}
 	// From here the copy exists; record it even if StarVault is quitting.
-	rev, err := v.db.FinishDownload(context.Background(), d.RepoID, folder, size, d.History, now)
+	rev, err := v.db.FinishDownload(context.Background(), d.RepoID, index.CopyFacts{Folder: folder, DiskBytes: size, History: d.History}, now)
 	if err != nil {
 		return nil // the folder is in place; the next launch's reconciliation (phase 3) records it
 	}
@@ -277,11 +277,11 @@ func (v *openVault) adopt(d index.Download) bool {
 			continue
 		}
 		size, _ := gitengine.DiskUsage(dir)
-		rev, err := v.db.FinishDownload(context.Background(), d.RepoID, folder, size, sc.History, v.s.cfg.Now())
+		rev, err := v.db.FinishDownload(context.Background(), d.RepoID, index.CopyFacts{Folder: folder, DiskBytes: size, History: sc.History}, v.s.cfg.Now())
 		if err != nil {
 			return false
 		}
-		_ = v.db.AddActivity(context.Background(), "adopted", d.RepoID, 0, map[string]any{"folder": folder}, v.s.cfg.Now())
+		_, _ = v.db.AddActivity(context.Background(), "adopted", d.RepoID, 0, map[string]any{"folder": folder}, v.s.cfg.Now())
 		v.s.changed(rev, d.RepoID)
 		return true
 	}

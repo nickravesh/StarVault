@@ -116,7 +116,9 @@ func (f *FakeGitHub) Repo(id int64) *FakeRepo {
 }
 
 // Change runs fn with the fake locked, so it can change repos and users
-// safely while requests are being served.
+// safely while requests are being served. fn must not call the fake's other
+// methods (Repo, Rename, …): they take the same lock, so it would deadlock.
+// Look repos up first, then change them inside fn.
 func (f *FakeGitHub) Change(fn func()) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

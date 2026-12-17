@@ -147,6 +147,40 @@ func TestFsckRejectsDotGit(t *testing.T) {
 	}
 }
 
+// Confirms K7: old commits with legacy problems (here a bad timezone and a
+// missing space before the date) still download, while fsck stays on for
+// the security checks (TestFsckRejectsDotGit).
+func TestLegacyCommitsStillDownload(t *testing.T) {
+	e, fx := setup(t)
+	if err := fx.Add(testsupport.FixtureSpec{FullName: "old/repo", Commits: 1}); err != nil {
+		t.Fatal(err)
+	}
+	bare := fx.Bare("old/repo")
+	parent := fx.Head("old/repo", "main")
+	tree := strings.TrimSpace(gitOut(t, bare, "rev-parse", parent+"^{tree}"))
+	raw := "tree " + tree + "\nparent " + parent +
+		"\nauthor Old Timer <old@example.com>1104537600 +12345\ncommitter Old Timer <old@example.com> 1104537600 +12345\n\nfrom 2005\n"
+	cmd := exec.Command("git", "-C", bare, "hash-object", "-t", "commit", "--literally", "-w", "--stdin")
+	cmd.Stdin = strings.NewReader(raw)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := strings.TrimSpace(string(out))
+	gitOut(t, bare, "update-ref", "refs/heads/main", legacy)
+	if fsck, err := exec.Command("git", "-C", bare, "fsck", "--strict").CombinedOutput(); err == nil || !strings.Contains(string(fsck), "missingSpaceBeforeDate") {
+		t.Fatalf("the fixture must have a legacy problem; fsck said %s", fsck)
+	}
+
+	dir := filepath.Join(t.TempDir(), "s")
+	if _, err := e.Clone(context.Background(), CloneRequest{FullName: "old/repo", History: domain.HistoryFull, Dir: dir}); err != nil {
+		t.Fatalf("a legacy commit must download: %v", err)
+	}
+	if got := strings.TrimSpace(gitOut(t, dir, "rev-parse", "HEAD")); got != legacy {
+		t.Errorf("HEAD %s, want the legacy commit %s", got, legacy)
+	}
+}
+
 func TestMissingRepo(t *testing.T) {
 	e, _ := setup(t)
 	_, err := e.Clone(context.Background(), CloneRequest{FullName: "no/such", History: domain.HistoryFull, Dir: filepath.Join(t.TempDir(), "s")})

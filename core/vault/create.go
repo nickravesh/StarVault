@@ -97,6 +97,7 @@ type openVault struct {
 	offlineUntil time.Time
 	pausedUntil  time.Time
 	lastSlow     time.Time
+	diskNotedAt  time.Time
 }
 
 func (s *Service) settingsPath() string { return filepath.Join(s.cfg.DataDir, "settings.json") }

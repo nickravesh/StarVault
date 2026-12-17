@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -474,5 +475,57 @@ func TestComposeNotices(t *testing.T) {
 		if domain.BreakerTrips(tc.absent, tc.members) != tc.trips {
 			t.Errorf("breaker(%d, %d) should be %v", tc.absent, tc.members, tc.trips)
 		}
+	}
+}
+
+func TestCantUpdateIsAnnouncedOnce(t *testing.T) {
+	var offset atomic.Int64
+	w := newWorld(t, 3, nil)
+	s, notes := w.living(t, func(c *Config) {
+		c.Now = func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
+	})
+	w.keepAll(t, s, 3)
+	// git can't find it while GitHub still serves it: a lasting problem.
+	w.fx.Remove("owner2/repo2")
+	w.gh.Touch(102, time.Now())
+	waitFor(t, "the problem recorded", 20*time.Second, func() bool {
+		return repoNamed(t, s, "owner2/repo2").ProblemCode == domain.CodeGitNotFound
+	})
+	if repoNamed(t, s, "owner2/repo2").Status != domain.StatusSafe {
+		t.Error("a fresh problem doesn't change the status yet")
+	}
+	offset.Store(int64(25 * time.Hour))
+	waitFor(t, "Can't update", 20*time.Second, func() bool {
+		return repoNamed(t, s, "owner2/repo2").Status == domain.StatusCantUpdate
+	})
+	waitFor(t, "a notification", 5*time.Second, func() bool {
+		return slices.ContainsFunc(notes.all(), func(n [2]string) bool { return n[0] == "A repo can't update" })
+	})
+	waitFor(t, "Activity", 5*time.Second, func() bool { return hasActivity(t, s, "cantUpdate") })
+	time.Sleep(500 * time.Millisecond)
+	n := 0
+	for _, m := range notes.all() {
+		if m[0] == "A repo can't update" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("announced once per run of failures, got %d", n)
+	}
+}
+
+func TestDiskPauseNotifiesOnce(t *testing.T) {
+	w := newWorld(t, 3, nil)
+	w.free.Store(10 * gb) // the margin on a 1000 GB disk is 50 GB
+	s, notes := w.living(t, nil)
+	s.LookupProfile(ctx, "maya-dev")
+	waitFor(t, "estimate", 10*time.Second, func() bool { e, _ := s.Estimate("maya-dev"); return e.Done })
+	if _, prob := s.CreateVault(ctx, w.vaultDir, "maya-dev"); prob != nil {
+		t.Fatal(prob)
+	}
+	waitFor(t, "a notification", 10*time.Second, func() bool { return len(notes.all()) == 1 })
+	time.Sleep(500 * time.Millisecond)
+	if got := notes.all(); len(got) != 1 || got[0][0] != "StarVault paused updates" || !strings.Contains(got[0][1], "GB free") {
+		t.Errorf("one disk notification: %q", got)
 	}
 }

@@ -399,6 +399,14 @@ func (v *openVault) setProblem(p *domain.Problem) {
 	v.mu.Lock()
 	same := v.problem != nil && v.problem.Code == p.Code && v.problem.Sentence == p.Sentence
 	newDisk := p.Code == domain.CodeDiskMargin && (v.problem == nil || v.problem.Code != domain.CodeDiskMargin)
+	if newDisk {
+		// At most one disk notification a day, however often space comes and goes.
+		now := v.s.cfg.Now()
+		newDisk = now.Sub(v.diskNotedAt) >= 24*time.Hour
+		if newDisk {
+			v.diskNotedAt = now
+		}
+	}
 	v.problem = p
 	v.mu.Unlock()
 	if !same {

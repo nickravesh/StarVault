@@ -98,7 +98,7 @@ To try the app without the network or your real data, run it against the fake Gi
 1. `core/domain/types.go → UpstreamRepo`, and `core/github/client.go → apiRepo` and `toDomain`.
 2. A new migration `core/index/migrations/0003_….sql` with `ALTER TABLE repos ADD COLUMN …`. `migrate` applies it at the next open (`core/index/db.go:89`). If the column is searchable, rebuild the FTS triggers too.
 3. `UpsertStars` (`core/index/write.go:191`): the INSERT columns, `DO UPDATE SET`, and the `WHERE … IS NOT` change check, or a changed value won't bump the revision.
-4. `RepoRow` or `RepoDetail`, plus the SELECT and `Scan` in `ListRepos` and `Repo` (`core/index/read.go`).
+4. `RepoRow` or `RepoDetail`, plus the SELECT and `Scan` in `ListRepos` and `Repo` (`core/index/read.go`). In `ListRepos` that's the second query, the one for the page's ids; the first only pages.
 5. The fake GitHub's JSON (`core/testsupport/fakegithub.go`), and a test.
 6. Regenerate bindings; use the field in `RepoDetail.svelte`.
 

@@ -263,6 +263,62 @@ func TestSortAndPaging(t *testing.T) {
 	}
 }
 
+// TestPagesMatchOneBigPage walks every sort a row at a time and checks each
+// row, every column included, against one page of everything: ListRepos pages
+// on ids, then selects the columns for those ids.
+func TestPagesMatchOneBigPage(t *testing.T) {
+	db := openTest(t)
+	src := seedLibrary(t, db)
+	var more []domain.UpstreamRepo
+	for i := int64(0); i < 9; i++ {
+		r := repo(20+i, fmt.Sprintf("o%d/r%d", i%3, i), (i*7919)%5000+1)
+		r.StarredAt = now.Add(-time.Duration(i%4) * time.Hour) // ties, so the id breaks them
+		more = append(more, r)
+	}
+	if _, _, err := db.UpsertStars(ctx, src.ID, more, now); err != nil {
+		t.Fatal(err)
+	}
+	// Facts that change the derived columns: one copy kept, one no longer
+	// starred, one folder with the user's changes.
+	for _, q := range []string{
+		`UPDATE repos SET last_updated_at = '2026-12-01T00:00:00.000000000Z', disk_bytes = 1234 WHERE github_id = 21`,
+		`UPDATE memberships SET left_at = '2026-12-02T00:00:00.000000000Z' WHERE repo_id = (SELECT id FROM repos WHERE github_id = 22)`,
+		`UPDATE repos SET folder_state = 'yourChanges' WHERE github_id = 23`,
+	} {
+		if _, err := db.w.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, sort := range []Sort{SortStarred, SortName, SortUpdated, SortSize, SortStatus} {
+		for _, q := range []string{"", "o1", "is:unstarred"} {
+			all, err := db.ListRepos(ctx, ListRequest{Sort: sort, Query: q, Limit: 1000}, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(all.Rows) != all.Total {
+				t.Fatalf("%s %q: %d rows, total %d", sort, q, len(all.Rows), all.Total)
+			}
+			for i, want := range all.Rows {
+				p, err := db.ListRepos(ctx, ListRequest{Sort: sort, Query: q, Offset: i, Limit: 1}, now)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(p.Rows) != 1 || fmt.Sprintf("%+v", p.Rows[0]) != fmt.Sprintf("%+v", want) {
+					t.Errorf("%s %q, row %d: got %+v, want %+v", sort, q, i, p.Rows, want)
+				}
+			}
+		}
+	}
+	p, _ := db.ListRepos(ctx, ListRequest{Query: "is:unstarred", Limit: 10}, now)
+	if len(p.Rows) != 1 || !p.Rows[0].Unstarred {
+		t.Errorf("is:unstarred: %+v", p.Rows)
+	}
+	p, _ = db.ListRepos(ctx, ListRequest{Sort: SortName, Offset: 50, Limit: 10}, now)
+	if len(p.Rows) != 0 || p.Total != 12 {
+		t.Errorf("past the end: %d rows, total %d", len(p.Rows), p.Total)
+	}
+}
+
 func TestDownloadLifecycle(t *testing.T) {
 	db := openTest(t)
 	src, _ := db.EnsureStarSource(ctx, 1, "maya-dev", now)

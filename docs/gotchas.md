@@ -15,7 +15,7 @@ The bindings live in `frontend/bindings/`, which is gitignored (`.gitignore:47`)
 A nil Go slice becomes JSON `null`. The core avoids that:
 
 - `domain.NewProblem` sets `Actions: []string{}` (`core/domain/problem.go:68`);
-- `ListRepos` turns a nil notes list into an empty one (`core/index/read.go:110`), and `TestUpsertStars` checks it (`core/index/index_test.go:79`).
+- `ListRepos` turns a nil notes list into an empty one (`core/index/read.go:123`), and `TestUpsertStars` checks it (`core/index/index_test.go:79`).
 
 The class bindings above are a second safety net, but only for method results and events. **A rejection's `cause` isn't converted**: `asProblem` returns it as it arrives (`frontend/src/lib/api.ts:13`). So a `*domain.Problem` built as a literal, without `NewProblem`, would reach the window with `actions: null`. Build every problem with `domain.NewProblem` (`core/domain/problem.go:69`), which sets `actions` to `[]`; all of `core` does. Nothing reads `actions` in the window yet (**Ran**: searched `frontend/src`; the only use is `asProblem`'s own fallback at `frontend/src/lib/api.ts:25`).
 
@@ -93,6 +93,7 @@ Some of this already has a place in the schema or the types but is never set or 
 ## Other traps
 
 - **`go test ./...` fails on a fresh checkout.** The root package embeds `frontend/dist` (`main.go:12`), which only exists after `npm run build`. Test the core with `go test ./core/... ./tools/...` ([development.md](development.md#verifying-a-change)).
+- **The library selects its columns for one page of ids.** `ListRepos` first pages on `r.id` with the filter and sort, then selects the columns for those ids only (`core/index/read.go:136`). Add a new list column to the second query. Anything in the first runs for every row an offset skips, which made deep pages 30% slower once. `TestPagesMatchOneBigPage` checks every sort.
 - **`go test -race ./core/vault/` needs a longer timeout.** About 70 s per run, so it's near Go's 10-minute default with `-count` above 1, or on a slow machine. Pass `-timeout 20m`.
 - **A race run that times out can leave a process behind.** On macOS, once in about six race runs, a child forked to start git hung before git ran. The test then timed out, and the orphaned child kept spinning a CPU core, still named `vault.test`, with its parent gone (ppid 1). After a timeout, look for one with `ps -axo pid,ppid,command | grep '[.]test '` and stop it by pid. Its temp folder (`$TMPDIR/Test…`) also stays, because a timeout skips cleanup.
 - **The size thresholds apply once.** A repo's history is decided when it's first seen and never reclassified (`core/index/write.go:114`). Changing `FullHistoryMaxKB` affects new repos only.

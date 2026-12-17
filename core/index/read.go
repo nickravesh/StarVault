@@ -111,7 +111,7 @@ func (db *DB) ListRepos(ctx context.Context, req ListRequest, now time.Time) (Pa
 	case SortStatus:
 		order = fmt.Sprintf(statusRankSQL, status) + `, lower(r.full_name), r.id`
 	default:
-		order = `starred_at DESC NULLS LAST, r.id DESC`
+		order = starredSQL + ` DESC NULLS LAST, r.id DESC`
 	}
 
 	tx, err := db.r.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
@@ -129,16 +129,29 @@ func (db *DB) ListRepos(ctx context.Context, req ListRequest, now time.Time) (Pa
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM repos r WHERE `+where, a.list...).Scan(&page.Total); err != nil {
 		return Page{}, err
 	}
+	// Page on ids first, then select the columns for the page's rows only.
+	// SQLite computes every selected column for each row an OFFSET skips,
+	// and several are subqueries, so a deep page would pay for all of them.
 	limit, offset := a.add(req.Limit), a.add(req.Offset)
+	ids, err := pageIDs(ctx, tx, `SELECT r.id FROM repos r WHERE `+where+` ORDER BY `+order+` LIMIT `+limit+` OFFSET `+offset, a.list)
+	if err != nil {
+		return Page{}, err
+	}
+	if len(ids) == 0 {
+		return page, nil
+	}
+	b := &args{}
+	status = strings.Replace(statusSQL, "?", b.add(cantUpdateCutoff(now)), 1)
 	rows, err := tx.QueryContext(ctx, `
 		SELECT r.id, r.full_name, r.description, r.language, `+status+`, r.history, r.hold,
-			`+sizeExpr+`, r.disk_bytes = 0, r.last_updated_at, `+starredSQL+` AS starred_at, r.upstream_pushed_at,
+			`+sizeExpr+`, r.disk_bytes = 0, r.last_updated_at, `+starredSQL+`, r.upstream_pushed_at,
 			r.stars, r.archived, r.problem_code, r.folder_state, r.previous_name, `+unstarredSQL+`
-		FROM repos r WHERE `+where+` ORDER BY `+order+` LIMIT `+limit+` OFFSET `+offset, a.list...)
+		FROM repos r WHERE r.id IN (SELECT value FROM json_each(`+b.add(jsonIDs(ids))+`))`, b.list...)
 	if err != nil {
 		return Page{}, err
 	}
 	defer rows.Close()
+	byID := make(map[int64]RepoRow, len(ids))
 	for rows.Next() {
 		var row RepoRow
 		var updated, starred, pushed sql.NullString
@@ -148,9 +161,33 @@ func (db *DB) ListRepos(ctx context.Context, req ListRequest, now time.Time) (Pa
 			return Page{}, err
 		}
 		row.UpdatedAt, row.StarredAt, row.PushedAt = parseTS(updated), parseTS(starred), parseTS(pushed)
-		page.Rows = append(page.Rows, row)
+		byID[row.ID] = row
 	}
-	return page, rows.Err()
+	if err := rows.Err(); err != nil {
+		return Page{}, err
+	}
+	for _, id := range ids {
+		page.Rows = append(page.Rows, byID[id])
+	}
+	return page, nil
+}
+
+// pageIDs runs a query that selects repo ids, in order.
+func pageIDs(ctx context.Context, tx *sql.Tx, q string, list []any) ([]int64, error) {
+	rows, err := tx.QueryContext(ctx, q, list...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 // compileFilter turns a parsed query into a WHERE clause over repos r.

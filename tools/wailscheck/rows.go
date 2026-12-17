@@ -80,7 +80,8 @@ func (rs *Rows) setup(r *results, path string) {
 	worstMs := float64(worst.Microseconds()) / 1000
 	r.metric("find_worst_ms", worstMs)
 	r.metric("find_page_ms", pageMs)
-	r.check("SQLite index with FTS5", true, worstMs <= 30,
+	// Both run as the list scrolls: Find per keystroke, a page per scroll (P3).
+	r.check("SQLite index with FTS5", true, worstMs <= 30 && pageMs <= 30,
 		fmt.Sprintf("10,000 repos; slowest Find %.1f ms for %s; a page at offset 5,000 %.1f ms (budget 30 ms)", worstMs, worstQuery, pageMs))
 }
 

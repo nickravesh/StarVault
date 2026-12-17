@@ -19,6 +19,8 @@ func overrides() devOverrides { return devOverrides{} }
 
 func (devOverrides) apply(*vault.Config) {}
 
+func devVaultFolder() string { return "" }
+
 func newAutostart(app *application.App) autostarter { return app.Autostart }
 
 func newDisk(vaultPath string, _ devOverrides) vault.Disk { return diskguard.New(vaultPath) }

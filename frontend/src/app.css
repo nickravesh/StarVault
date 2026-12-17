@@ -136,3 +136,18 @@
     animation-duration: 0ms !important;
   }
 }
+
+/* Sheets and small windows drawn as modal dialogs. */
+dialog.sheet {
+  margin: 12vh auto auto;
+  max-width: min(520px, calc(100vw - 48px));
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--background);
+  color: var(--foreground);
+  box-shadow: 0 18px 50px rgb(0 0 0 / 0.25);
+}
+dialog.sheet::backdrop {
+  background: rgb(0 0 0 / 0.25);
+}

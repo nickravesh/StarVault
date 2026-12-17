@@ -53,6 +53,11 @@ func overrides() devOverrides {
 	return o
 }
 
+// devVaultFolder is the vault folder the welcome screen offers when
+// STARVAULT_VAULT_DIR is set, so a development run never defaults to the
+// real ~/StarVault.
+func devVaultFolder() string { return os.Getenv("STARVAULT_VAULT_DIR") }
+
 // apply shortens the vault's schedules by the timescale.
 func (o devOverrides) apply(c *vault.Config) {
 	if o.timescale <= 1 {

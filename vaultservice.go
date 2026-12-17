@@ -117,6 +117,9 @@ func (s *VaultService) DefaultFolder() string {
 	if f := s.test.folder(); f != "" {
 		return f
 	}
+	if f := devVaultFolder(); f != "" {
+		return f
+	}
 	d, err := platform.DefaultVaultDir()
 	if err != nil {
 		return ""

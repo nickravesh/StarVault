@@ -1,21 +1,38 @@
 // The summary line (spec §4): one sentence that changes with the situation.
 import { Status } from "$bindings/starvault/core/domain/models";
 import type { Summary } from "$bindings/starvault/core/vault/models";
-import { bytes, count, duration, plural } from "./format";
+import { bytes, count, date, duration, parseTime, plural, relTime } from "./format";
 
-export type Line = { text: string; action?: { label: string; filter: string } };
+export type Action = { label: string; filter?: string; resume?: boolean };
+export type Line = { text: string; action?: Action };
 
 /** Sample is a moment's kept bytes, for estimating time left. */
 export type Sample = { t: number; kept: number };
 
-export function summaryLine(s: Summary, samples: Sample[]): Line {
+const clockFmt = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
+const dayClockFmt = new Intl.DateTimeFormat(undefined, { weekday: "short", hour: "2-digit", minute: "2-digit" });
+
+/** pausedUntil says when a pause ends: "18:00", "Mon 09:00", or null if not paused. */
+export function pausedUntil(s: Summary, now: number): string | null {
+  const d = parseTime(s.pausedUntil);
+  if (!d || d.getTime() <= now) return null;
+  if (d.getFullYear() >= 9999) return "you resume";
+  return d.getTime() - now > 20 * 3_600_000 ? dayClockFmt.format(d) : clockFmt.format(d);
+}
+
+export function summaryLine(s: Summary, samples: Sample[], now: number, firstRun = false): Line {
   const c = s.counts;
   const by = (st: Status) => c.byStatus[st] ?? 0;
-  const safe = by(Status.StatusSafe) + by(Status.StatusGone);
   const needsOK = by(Status.StatusNeedsOK);
   const cant = by(Status.StatusCantUpdate);
   const listing = s.listings.find((l) => !l.done);
+  const checked = c.lastCheckedAt ? relTime(c.lastCheckedAt, now) : "";
 
+  const paused = pausedUntil(s, now);
+  if (paused) return { text: `Paused until ${paused}`, action: { label: "Resume", resume: true } };
+  if (s.offline) {
+    return { text: `Offline${checked ? ` · last checked ${checked}` : ""}. Updates resume when you're back online.` };
+  }
   if (s.problem && s.problem.code !== "github.rateLimited") return { text: s.problem.sentence };
 
   const parts: string[] = [];
@@ -27,22 +44,29 @@ export function summaryLine(s: Summary, samples: Sample[]): Line {
     parts.push(`Finding your stars… ${count(c.total)} so far`);
   }
 
-  const downloading = s.active.length;
-  const waiting = by(Status.StatusUpdating);
-  if (waiting > 0 || downloading > 0) {
-    parts.push(`${count(safe)} of ${count(c.total)} safe`);
-    if (downloading > 0) parts.push(`downloading ${count(downloading)}`);
+  // Routine updates make kept repos Updating for a moment; only repos
+  // with no copy yet make this a downloading line.
+  const toDownload = c.toDownload;
+  if (toDownload > 0) {
+    parts.push(`${count(c.total - toDownload - needsOK - cant)} of ${count(c.total)} safe`);
+    const downloading = s.active.length;
+    if (downloading > 0) parts.push(`downloading ${count(Math.min(downloading, toDownload))}`);
     const left = timeLeft(samples, c.remainingBytes);
     if (left) parts.push(`${left} left`);
+    if (firstRun) parts.push("You can close this window");
+  } else if (s.catchingUp && !listing) {
+    parts.push(`Catching up on changes since ${date(s.catchingUp.from, now)}`);
   } else if (!listing) {
     parts.push(plural(c.total, "repo", "repos"));
     parts.push(bytes(c.keptBytes));
     if (needsOK + cant === 0) parts.push("all safe");
+    if (checked) parts.push(`checked ${checked}`);
   }
   if (s.problem) parts.push(s.problem.sentence);
+  else if (s.fullPassHours > 1 && !listing) parts.push(`every star is checked within about ${s.fullPassHours} h`);
 
-  if (needsOK + cant > 0 && waiting === 0 && downloading === 0 && !listing) {
-    parts.push(`all safe except ${count(needsOK + cant)}`);
+  if (needsOK + cant > 0 && toDownload === 0 && !listing) {
+    parts.splice(2, 0, `all safe except ${count(needsOK + cant)}`);
     const filter = needsOK > 0 ? "is:needs-ok" : "is:cant-update";
     return { text: parts.join(" · "), action: { label: "Review", filter } };
   }

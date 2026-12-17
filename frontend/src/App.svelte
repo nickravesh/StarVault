@@ -4,6 +4,7 @@
   import Welcome from "$lib/Welcome.svelte";
   import Library from "$lib/Library.svelte";
   import VaultProblem from "$lib/VaultProblem.svelte";
+  import FirstClose from "$lib/FirstClose.svelte";
   import { VS, asProblem } from "$lib/api";
   import type { Problem } from "$bindings/starvault/core/domain/models";
   import type { VaultInfo } from "$bindings/starvault/core/vault/models";
@@ -30,6 +31,8 @@
 
   onMount(boot);
 </script>
+
+<FirstClose />
 
 {#if screen === "welcome"}
   <Welcome

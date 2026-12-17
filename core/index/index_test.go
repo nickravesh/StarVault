@@ -332,7 +332,7 @@ func TestDownloadLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Total != 4 || c.ByStatus[domain.StatusSafe] != 1 || c.ByStatus[domain.StatusNeedsOK] != 1 || c.KeptBytes != 12345 {
+	if c.Total != 4 || c.ByStatus[domain.StatusSafe] != 1 || c.ByStatus[domain.StatusNeedsOK] != 1 || c.KeptBytes != 12345 || c.ToDownload != 2 {
 		t.Errorf("counts: %+v", c)
 	}
 	if n, _ := db.ClearOperations(ctx); n == 0 {

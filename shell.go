@@ -60,11 +60,15 @@ type shell struct {
 func newShell(app *application.App, win *application.WebviewWindow, vs *VaultService, auto autostarter) *shell {
 	sh := &shell{app: app, win: win, vs: vs, autostart: auto, hasTray: trayHostAvailable()}
 	vs.shell = sh
+	app.Menu.Set(sh.appMenu())
 	if sh.hasTray {
 		sh.buildTray()
 	} else {
 		log.Printf("no tray host found: closing the window minimises it")
 	}
+	// Wails closes every window while it shuts down, however the quit
+	// started (the Dock, logging out): those closes must go through.
+	app.OnShutdown(func() { sh.quitting.Store(true) })
 	win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
 		if sh.quitting.Load() {
 			return
@@ -82,6 +86,8 @@ func newShell(app *application.App, win *application.WebviewWindow, vs *VaultSer
 func (sh *shell) closeRequested() {
 	st := sh.vs.svc.Settings()
 	switch {
+	case !sh.vs.svc.HasVault():
+		sh.quit() // nothing to keep up to date yet
 	case st.KeepRunning == nil:
 		sh.show()
 		sh.app.Event.Emit(eventFirstClose, true)
@@ -140,10 +146,7 @@ func (sh *shell) buildTray() {
 		go sh.vs.svc.Resume(context.Background())
 	})
 	p := m.AddSubmenu("Pause updates")
-	for _, c := range []struct {
-		label  string
-		choice vault.PauseChoice
-	}{{"For 1 hour", vault.PauseHour}, {"Until tomorrow", vault.PauseTomorrow}, {"Until I resume", vault.PauseResumed}} {
+	for _, c := range pauseChoices {
 		choice := c.choice
 		p.Add(c.label).OnClick(func(*application.Context) {
 			go sh.vs.svc.Pause(context.Background(), choice)
@@ -225,7 +228,6 @@ func (sh *shell) setIcon(kind string) {
 // trayLine is the summary line, short enough for a menu (spec §4).
 func trayLine(sum vault.Summary, now time.Time) string {
 	c := sum.Counts
-	safe := c.ByStatus[domain.StatusSafe]
 	attention := c.ByStatus[domain.StatusNeedsOK] + c.ByStatus[domain.StatusCantUpdate]
 	switch {
 	case now.Before(sum.PausedUntil):
@@ -242,8 +244,14 @@ func trayLine(sum vault.Summary, now time.Time) string {
 		return sum.Problem.Sentence
 	case c.Total == 0:
 		return "No repos yet"
-	case len(sum.Active) > 0 && safe+attention+c.ByStatus[domain.StatusGone] < c.Total:
-		return fmt.Sprintf("%s of %s safe · downloading %d", count(safe), count(c.Total), len(sum.Active))
+	case c.ToDownload > 0:
+		// Routine updates make kept repos busy for a moment; only repos with
+		// no copy yet make this a downloading line.
+		line := fmt.Sprintf("%s of %s safe", count(c.Total-c.ToDownload-attention), count(c.Total))
+		if n := min(len(sum.Active), c.ToDownload); n > 0 {
+			line += fmt.Sprintf(" · downloading %d", n)
+		}
+		return line
 	case attention > 0:
 		return fmt.Sprintf("All safe except %d", attention)
 	default:

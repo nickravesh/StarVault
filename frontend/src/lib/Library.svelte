@@ -1,15 +1,22 @@
 <script lang="ts">
-  // The library (spec §2): Find, sidebar, list, detail pane, summary line.
+  // The library (spec §2): Find, sidebar, list, detail pane, summary line,
+  // and Activity in place of the list and detail pane (⌘Y).
   import { onMount, tick } from "svelte";
+  import { Events } from "@wailsio/runtime";
   import { SvelteMap } from "svelte/reactivity";
   import { Input } from "$lib/components/ui/input";
   import { Button } from "$lib/components/ui/button";
   import SearchIcon from "@lucide/svelte/icons/search";
   import RepoList from "./RepoList.svelte";
   import RepoDetail from "./RepoDetail.svelte";
+  import ActivityView from "./Activity.svelte";
+  import SettingsDialog from "./Settings.svelte";
   import { VS, asProblem, onChange, onProgress } from "./api";
-  import { ATTENTION, STATUS } from "./status";
-  import { summaryLine, type Sample } from "./summary";
+  import { ATTENTION, STATUS, UNSTARRED } from "./status";
+  import { pausedUntil, summaryLine, type Action, type Sample } from "./summary";
+  import { clock } from "./clock.svelte";
+  import { ShellCommand } from "$bindings/events";
+  import { PauseChoice } from "$bindings/starvault/core/vault/models";
   import { bytes, count, plural } from "./format";
   import { hasMod, keys } from "./platform";
   import { Status } from "$bindings/starvault/core/domain/models";
@@ -35,6 +42,10 @@
   let hintDone = false;
   let samples: Sample[] = [];
   let bannerSeen = $state(0);
+  let view = $state<"library" | "activity">("library");
+  let settingsOpen = $state(false);
+  let pauseMenu = $state(false);
+  let pauseArea = $state<HTMLElement | null>(null);
   const progress = new SvelteMap<number, Progress>();
 
   let list = $state<RepoList | null>(null);
@@ -43,7 +54,8 @@
   let query = $derived([filter, find.trim()].filter(Boolean).join(" "));
   let editor = $derived(openers[0]);
   let fileManager = $derived(openers.find((o) => o.id === "system")?.name ?? "Finder");
-  let line = $derived(summary ? summaryLine(summary, samples) : { text: "" });
+  let line = $derived(summary ? summaryLine(summary, samples, clock.now, firstRun) : { text: "" });
+  let paused = $derived(summary ? pausedUntil(summary, clock.now) : null);
   let listing = $derived(summary?.listings.find((l) => !l.done));
   let bannerKey = $derived(`starvault.currentOnlySeen.${vault.id}`);
 
@@ -56,9 +68,11 @@
       if (selectedId !== null && (c.repoIds.length === 0 || c.repoIds.includes(selectedId))) loadSelected();
     });
     const offProgress = onProgress((p) => progress.set(p.repoId, p));
+    const offCommand = Events.On(ShellCommand, (e) => command(e.data));
     return () => {
       offChange();
       offProgress();
+      offCommand();
     };
   });
 
@@ -155,7 +169,49 @@
 
   function setFilter(f: string) {
     filter = f;
-    list?.focus();
+    view = "library";
+    tick().then(() => list?.focus());
+  }
+
+  // command runs a menu command (shell:command) or its shortcut.
+  function command(name: string) {
+    switch (name) {
+      case "settings":
+        settingsOpen = true;
+        return;
+      case "activity":
+        view = view === "activity" ? "library" : "activity";
+        if (view === "library") tick().then(() => list?.focus());
+        return;
+      case "updateSelected":
+        if (selectedId !== null) {
+          const id = selectedId;
+          act(() => VS.UpdateNow([id]));
+        }
+        return;
+      case "updateAll":
+        act(() => VS.UpdateNow([]));
+        return;
+    }
+  }
+
+  function runAction(a: Action) {
+    if (a.resume) act(() => VS.Resume());
+    else if (a.filter) setFilter(a.filter);
+  }
+
+  function pause(choice: PauseChoice) {
+    pauseMenu = false;
+    act(async () => {
+      await VS.Pause(choice);
+    });
+  }
+
+  // From Activity: show the repo in the library, selected.
+  function showRepo(id: number) {
+    view = "library";
+    select(id);
+    tick().then(() => list?.focus());
   }
 
   function onkeydown(e: KeyboardEvent) {
@@ -175,6 +231,20 @@
       reveal();
       return;
     }
+    // Where there's a native menu (macOS) it takes these first; elsewhere
+    // the window handles them.
+    if (hasMod(e) && !e.altKey) {
+      const k = e.key.toLowerCase();
+      const name =
+        k === "r" ? (e.shiftKey ? "updateAll" : "updateSelected") : k === "y" ? "activity" : k === "," ? "settings" : "";
+      if (name) {
+        e.preventDefault();
+        command(name);
+        return;
+      }
+    }
+    if (settingsOpen) return;
+    if (view === "activity") return;
     if (inOtherField) return;
     switch (e.key) {
       case "ArrowDown":
@@ -218,6 +288,7 @@
 
   let counts = $derived(summary?.counts);
   let attention = $derived(ATTENTION.filter((s) => (counts?.byStatus[s] ?? 0) > 0));
+  let unstarred = $derived(counts?.unstarred ?? 0);
   let showBanner = $derived(!!counts && counts.currentOnly > bannerSeen);
 
   function dismissBanner() {
@@ -235,7 +306,12 @@
   });
 </script>
 
-<svelte:window {onkeydown} />
+<svelte:window
+  {onkeydown}
+  onpointerdown={(e) => {
+    if (pauseMenu && !pauseArea?.contains(e.target as Node)) pauseMenu = false;
+  }}
+/>
 
 <div class="grid h-full grid-rows-[auto_auto_1fr_auto]">
   <header class="flex items-center gap-3 border-b px-3 py-2">
@@ -292,6 +368,17 @@
           <span class="text-muted-foreground">{count(counts?.byStatus[s] ?? 0)}</span>
         </button>
       {/each}
+      {#if unstarred > 0}
+        <button
+          type="button"
+          class="side {filter === UNSTARRED.filter ? 'bg-selection' : ''}"
+          aria-current={filter === UNSTARRED.filter}
+          onclick={() => setFilter(UNSTARRED.filter)}
+        >
+          <span><span class="text-muted-foreground" aria-hidden="true">{UNSTARRED.glyph}</span> {UNSTARRED.word}</span>
+          <span class="text-muted-foreground">{count(unstarred)}</span>
+        </button>
+      {/if}
       {#if vault.sources.length}
         <h3 class="text-muted-foreground m-0 mx-2 mt-4 mb-1 text-[11px] font-medium tracking-wide uppercase">Stars from</h3>
         {#each vault.sources as src (src.id)}
@@ -304,7 +391,12 @@
       {/if}
     </nav>
 
-    <section class="relative min-h-0" aria-label="Repos">
+    {#if view === "activity"}
+      <div class="col-span-2 min-h-0">
+        <ActivityView onrepo={showRepo} onclose={() => command("activity")} />
+      </div>
+    {/if}
+    <section class="relative min-h-0 {view === 'activity' ? 'hidden' : ''}" aria-label="Repos">
       <RepoList
         bind:this={list}
         {query}
@@ -325,7 +417,7 @@
       {/if}
     </section>
 
-    <aside class="bg-pane min-h-0 overflow-y-auto border-l" aria-label="Details">
+    <aside class="bg-pane min-h-0 overflow-y-auto border-l {view === 'activity' ? 'hidden' : ''}" aria-label="Details">
       {#if selected}
         <RepoDetail
           repo={selected}
@@ -337,6 +429,15 @@
           onopen={open}
           onreveal={reveal}
           ongithub={github}
+          onupdate={() => command("updateSelected")}
+          onswitch={() => {
+            const id = selected!.id;
+            act(() => VS.SwitchToGitHubsVersion(id));
+          }}
+          onmove={() => {
+            const id = selected!.id;
+            act(() => VS.MoveFolder(id));
+          }}
         />
       {:else}
         <p class="text-muted-foreground m-0 p-4">Select a repo to see it here.</p>
@@ -344,14 +445,55 @@
     </aside>
   </div>
 
-  <footer class="bg-sidebar text-muted-foreground flex items-center gap-2 border-t px-4 py-1.5" aria-live="polite">
-    <span class="truncate">{line.text}</span>
+  <footer class="bg-sidebar text-muted-foreground relative flex items-center gap-2 border-t px-4 py-1.5">
+    <button
+      type="button"
+      class="min-w-0 truncate text-left hover:underline"
+      aria-live="polite"
+      title="Show Activity ({keys.mod}Y)"
+      onclick={() => command("activity")}>{line.text}</button
+    >
     {#if line.action}
       {@const a = line.action}
-      <button type="button" class="text-link hover:underline" onclick={() => setFilter(a.filter)}>{a.label}</button>
+      <button type="button" class="text-link shrink-0 hover:underline" onclick={() => runAction(a)}>{a.label}</button>
     {/if}
+    <span class="flex-1"></span>
+    <span bind:this={pauseArea} class="contents">
+      {#if !paused}
+        <button
+          type="button"
+          class="shrink-0 hover:underline"
+          aria-haspopup="menu"
+          aria-expanded={pauseMenu}
+          onclick={() => (pauseMenu = !pauseMenu)}>Pause updates</button
+        >
+      {/if}
+      {#if pauseMenu}
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <div
+          class="bg-background absolute right-3 bottom-8 z-10 flex flex-col rounded-md border p-1 shadow-lg"
+          role="menu"
+          tabindex="-1"
+          onfocusout={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node)) pauseMenu = false;
+          }}
+          onkeydown={(e) => {
+            if (e.key === "Escape") pauseMenu = false;
+          }}
+        >
+          <!-- svelte-ignore a11y_autofocus -->
+          <button type="button" role="menuitem" class="menuitem" autofocus onclick={() => pause(PauseChoice.PauseHour)}>For 1 hour</button>
+          <button type="button" role="menuitem" class="menuitem" onclick={() => pause(PauseChoice.PauseTomorrow)}>Until tomorrow</button>
+          <button type="button" role="menuitem" class="menuitem" onclick={() => pause(PauseChoice.PauseResumed)}>Until I resume</button>
+        </div>
+      {/if}
+    </span>
   </footer>
 </div>
+
+{#if settingsOpen}
+  <SettingsDialog onclose={() => (settingsOpen = false)} />
+{/if}
 
 <style>
   .side {
@@ -365,5 +507,16 @@
   }
   .side:hover:not(.bg-selection) {
     background: var(--accent);
+  }
+  .menuitem {
+    padding: 4px 10px;
+    border-radius: 4px;
+    text-align: left;
+    color: var(--foreground);
+  }
+  .menuitem:hover,
+  .menuitem:focus-visible {
+    background: var(--selection);
+    outline: none;
   }
 </style>

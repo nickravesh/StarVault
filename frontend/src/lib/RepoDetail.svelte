@@ -1,12 +1,14 @@
 <script lang="ts">
-  // The detail pane (spec §2): name and description, the status sentence,
-  // the facts, and the actions. Return opens, ⌥⌘R shows the folder.
+  // The detail pane (spec §2): name and description, the status sentence
+  // and its clauses, the facts, the actions, and preserved versions.
+  // Return opens, ⌥⌘R shows the folder, ⌘R updates now.
+  import { Clipboard } from "@wailsio/runtime";
   import { Button } from "$lib/components/ui/button";
-  import { STATUS, sentence } from "./status";
-  import { bytes, date, exact, splitName } from "./format";
+  import { PRESERVED, STATUS, clauses, refName, sentence } from "./status";
+  import { bytes, date, exact, relTime, splitName } from "./format";
   import { clock } from "./clock.svelte";
   import { keys } from "./platform";
-  import { History } from "$bindings/starvault/core/domain/models";
+  import { History, Status } from "$bindings/starvault/core/domain/models";
   import type { Problem } from "$bindings/starvault/core/domain/models";
   import type { Progress, RepoView } from "$bindings/starvault/core/vault/models";
   import type { Opener } from "$bindings/starvault/core/platform/models";
@@ -21,13 +23,32 @@
     onopen: () => void;
     onreveal: () => void;
     ongithub: () => void;
+    onupdate: () => void;
+    onswitch: () => void;
+    onmove: () => void;
   };
-  let { repo, progress, editor, fileManager, hint, problem, onopen, onreveal, ongithub }: Props = $props();
+  let { repo, progress, editor, fileManager, hint, problem, onopen, onreveal, ongithub, onupdate, onswitch, onmove }: Props =
+    $props();
+
+  let copied = $state<number | null>(null);
+  async function copy(id: number, commit: string) {
+    try {
+      await Clipboard.SetText(commit);
+    } catch {
+      await navigator.clipboard?.writeText(commit);
+    }
+    copied = id;
+    setTimeout(() => {
+      if (copied === id) copied = null;
+    }, 1500);
+  }
 
   let st = $derived(STATUS[repo.status]);
   let n = $derived(splitName(repo.fullName));
   let kept = $derived(!!repo.path && !!repo.updatedAt);
   let openLabel = $derived(!editor || editor.id === "system" ? "Open folder" : `Open in ${editor.name}`);
+  let extra = $derived(clauses(repo, clock.now));
+  let failing = $derived(!!repo.problemCode && repo.status !== Status.StatusGone && !repo.downloading);
   let from = $derived(
     repo.sources.map((s) => (s === "added" ? "Added by you" : "@" + s.replace(/^stars:/, ""))).join(", "),
   );
@@ -44,6 +65,17 @@
   <div class="bg-background rounded-md border px-2.5 py-2" aria-live="polite">
     <span class="font-medium {st?.cls ?? ''}"><span aria-hidden="true">{st?.glyph}</span> {st?.word}</span>.
     {sentence(repo, progress, clock.now)}
+    {#each extra as c (c.text)}
+      <p class="m-0 mt-1.5">{c.text}</p>
+      {#if c.action === "switch"}
+        <Button size="sm" variant="outline" class="mt-1.5" disabled={repo.downloading} onclick={onswitch}>Switch to GitHub's version</Button>
+      {:else if c.action === "move"}
+        <Button size="sm" variant="outline" class="mt-1.5" disabled={repo.downloading} onclick={onmove}>Move folder</Button>
+      {/if}
+    {/each}
+    {#if failing}
+      <Button size="sm" variant="outline" class="mt-1.5" onclick={onupdate}>Try again</Button>
+    {/if}
   </div>
 
   {#if hint && kept}
@@ -83,6 +115,10 @@
       <dt class="text-muted-foreground">Topics</dt>
       <dd class="m-0">{repo.topics.join(", ")}</dd>
     {/if}
+    {#if repo.lastCheckedAt && repo.status !== Status.StatusGone}
+      <dt class="text-muted-foreground">Checked</dt>
+      <dd class="m-0" title={exact(repo.lastCheckedAt)}>{relTime(repo.lastCheckedAt, clock.now)}</dd>
+    {/if}
   </dl>
 
   <div class="flex flex-col gap-1.5">
@@ -93,9 +129,38 @@
       Show in {fileManager}
     </Button>
     <Button size="sm" variant="ghost" onclick={ongithub}>View on GitHub</Button>
+    {#if kept && !failing && repo.status !== Status.StatusGone}
+      <Button size="sm" variant="ghost" disabled={repo.downloading} onclick={onupdate} title="{keys.mod}R">Update now</Button>
+    {/if}
   </div>
   {#if problem}
     <p class="m-0" role="alert">{problem.sentence}</p>
+  {/if}
+  {#if repo.preserved.length}
+    <section aria-labelledby="preserved-h">
+      <h3 id="preserved-h" class="m-0 mb-1 font-medium">
+        Preserved versions
+        <span class="text-muted-foreground font-normal">· {repo.preserved.length}{repo.preservedBytes > 0 ? `, ${bytes(repo.preservedBytes)}` : ""}</span>
+      </h3>
+      <ul class="m-0 flex list-none flex-col gap-1.5 p-0">
+        {#each repo.preserved as p (p.id)}
+          <li class="bg-background rounded-md border px-2.5 py-1.5">
+            <div class="flex items-baseline justify-between gap-2">
+              <span class="truncate" data-selectable>{refName(p.originalRef)}</span>
+              <span class="text-muted-foreground shrink-0" title={exact(p.preservedAt)}>{date(p.preservedAt, clock.now)}</span>
+            </div>
+            <div class="text-muted-foreground">{PRESERVED[p.kind] ?? p.kind}</div>
+            <div class="flex items-center justify-between gap-2">
+              <code class="text-muted-foreground font-mono text-[11px]" data-selectable>{p.commit.slice(0, 12)}</code>
+              <button type="button" class="text-link shrink-0 hover:underline" onclick={() => copy(p.id, p.commit)}>
+                {copied === p.id ? "Copied" : "Copy commit ID"}
+              </button>
+            </div>
+          </li>
+        {/each}
+      </ul>
+      <p class="text-muted-foreground m-0 mt-1.5">Opening a preserved version comes in a later version. Its commit ID works with git in the folder.</p>
+    </section>
   {/if}
   {#if repo.problemDetail && repo.status !== "safe"}
     <details class="text-muted-foreground">

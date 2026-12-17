@@ -355,6 +355,8 @@ type Counts struct {
 	CurrentOnlySavedBytes int64 `json:"currentOnlySavedBytes"`
 	// Unstarred counts repos that left every source ("No longer starred").
 	Unstarred int `json:"unstarred"`
+	// ToDownload counts repos with no copy yet that will download (not held).
+	ToDownload int `json:"toDownload"`
 	// LastCheckedAt is when a star list was last read ("checked 12 min ago").
 	LastCheckedAt time.Time `json:"lastCheckedAt,omitzero"`
 	// Updating counts repos with an operation running.
@@ -400,8 +402,10 @@ func (db *DB) Counts(ctx context.Context, now time.Time) (Counts, error) {
 				AND NOT (r.hold <> '' AND (r.hold NOT IN ('size', 'runaway') OR r.allowed = '')) THEN `+sizeExpr+` ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN r.history = 'current' AND r.hold = '' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN r.history = 'current' AND r.hold = '' THEN `+saved+` ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN `+unstarredSQL+` THEN 1 ELSE 0 END), 0)
-		FROM repos r WHERE r.removed_at IS NULL`).Scan(&c.KeptBytes, &c.RemainingBytes, &c.CurrentOnly, &c.CurrentOnlySavedBytes, &c.Unstarred)
+			COALESCE(SUM(CASE WHEN `+unstarredSQL+` THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN r.last_updated_at IS NULL AND r.upstream = 'present'
+				AND NOT (r.hold <> '' AND (r.hold NOT IN ('size', 'runaway') OR r.allowed = '')) THEN 1 ELSE 0 END), 0)
+		FROM repos r WHERE r.removed_at IS NULL`).Scan(&c.KeptBytes, &c.RemainingBytes, &c.CurrentOnly, &c.CurrentOnlySavedBytes, &c.Unstarred, &c.ToDownload)
 	if err != nil {
 		return c, err
 	}

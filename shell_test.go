@@ -26,8 +26,11 @@ func TestTrayLine(t *testing.T) {
 	}{
 		{sum(0, map[domain.Status]int{}, nil), "No repos yet"},
 		{sum(1287, map[domain.Status]int{domain.StatusSafe: 1287}, nil), "1,287 repos · all safe"},
-		{sum(1284, map[domain.Status]int{domain.StatusSafe: 37, domain.StatusUpdating: 1247}, func(s *vault.Summary) { s.Active = []int64{1, 2, 3, 4} }),
-			"37 of 1,284 safe · downloading 4"},
+		{sum(1284, map[domain.Status]int{domain.StatusSafe: 37, domain.StatusUpdating: 1247}, func(s *vault.Summary) {
+			s.Active, s.Counts.ToDownload = []int64{1, 2, 3, 4}, 1247
+		}), "37 of 1,284 safe · downloading 4"},
+		{sum(10, map[domain.Status]int{domain.StatusSafe: 8, domain.StatusUpdating: 2}, func(s *vault.Summary) { s.Active = []int64{1, 2} }),
+			"10 repos · all safe"}, // routine updates aren't downloads
 		{sum(10, map[domain.Status]int{domain.StatusSafe: 8, domain.StatusNeedsOK: 1, domain.StatusCantUpdate: 1}, nil), "All safe except 2"},
 		{sum(10, map[domain.Status]int{domain.StatusSafe: 10}, func(s *vault.Summary) { s.PausedUntil = now.Add(time.Hour) }), "Paused until 10:00"},
 		{sum(10, map[domain.Status]int{domain.StatusSafe: 10}, func(s *vault.Summary) { s.PausedUntil = time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC) }),

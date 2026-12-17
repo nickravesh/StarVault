@@ -3,6 +3,7 @@
 import { Status, History, Hold } from "$bindings/starvault/core/domain/models";
 import type { RepoView, Progress } from "$bindings/starvault/core/vault/models";
 import { bytes, date, relTime, when } from "./format";
+import { goneWhy } from "./activity";
 
 export const STATUS: Record<string, { glyph: string; word: string; cls: string; filter: string }> = {
   [Status.StatusSafe]: { glyph: "✓", word: "Safe", cls: "text-safe", filter: "is:safe" },
@@ -15,6 +16,9 @@ export const STATUS: Record<string, { glyph: string; word: string; cls: string; 
 /** Statuses that get a sidebar filter when some repos have them. */
 export const ATTENTION = [Status.StatusGone, Status.StatusNeedsOK, Status.StatusCantUpdate];
 
+/** The filter for repos that left every source. */
+export const UNSTARRED = { glyph: "☆", word: "No longer starred", filter: "is:unstarred" };
+
 export const CURRENT_ONLY =
   "Current version only: you have today's files. Earlier versions, and protection if GitHub's history is rewritten, need full history.";
 
@@ -22,6 +26,7 @@ export const CURRENT_ONLY =
 export function sentence(r: RepoView, p: Progress | undefined, now: number): string {
   switch (r.status) {
     case Status.StatusSafe:
+      if (r.downloading && r.operation === "update") return `Checking for updates. Last updated ${relTime(r.updatedAt, now)}.`;
       if (r.history === History.HistoryCurrent) return `Updated ${relTime(r.updatedAt, now)}. ${CURRENT_ONLY}`;
       return `Updated ${relTime(r.updatedAt, now)}, with full history.`;
     case Status.StatusUpdating:
@@ -35,12 +40,66 @@ export function sentence(r: RepoView, p: Progress | undefined, now: number): str
       if (r.hold === Hold.HoldDisk) {
         return "There isn't room for it yet. StarVault keeps space free for your computer, and downloads it when there's room.";
       }
+      if (r.hold === Hold.HoldRunaway) {
+        return "Its history keeps being rewritten on GitHub, and keeping every version was filling your disk, so updates are held. Everything preserved so far is kept. Letting it continue comes in a later version.";
+      }
       return `It's about ${bytes(r.sizeBytes)}, so StarVault waits for your OK before downloading it. Allowing large downloads comes in a later version.`;
     case Status.StatusCantUpdate:
       return `Since ${date(r.problemSince, now)}: ${r.problemSentence || "the download keeps failing."} StarVault tries again ${when(r.nextAttemptAt, now)}.`;
-    case Status.StatusGone:
-      return "It's gone from GitHub. Your copy is safe.";
+    case Status.StatusGone: {
+      const why = goneWhy(r.goneReason);
+      const since = r.goneAt ? ` on ${date(r.goneAt, now)}` : "";
+      return why ? `${why}${since}. Your copy is safe.` : `Deleted on GitHub or made private${since}. Your copy is safe.`;
+    }
     default:
       return "";
   }
+}
+
+/**
+ * clauses are the facts Safe doesn't cover (system design §2): the folder,
+ * a rename, no longer starred, Git LFS. Each is one sentence, with the
+ * action that resolves it, if there is one.
+ */
+export type Clause = { text: string; action?: "switch" | "move" };
+
+export function clauses(r: RepoView, now: number): Clause[] {
+  const out: Clause[] = [];
+  const from = r.folderAt ? ` from ${date(r.folderAt, now)}` : "";
+  switch (r.folderState) {
+    case "rewritten":
+      out.push({
+        text: `Your folder shows the version${from}. History was rewritten on GitHub ${relTime(r.rewrittenAt, now)}, and that version is preserved.`,
+        action: "switch",
+      });
+      break;
+    case "yourChanges":
+      out.push({ text: `Your folder shows the version${from} and has changes of yours, so StarVault leaves it as it is. Updates are still kept.` });
+      break;
+    case "otherBranch":
+      out.push({ text: "Your folder is on another branch, so StarVault leaves it as it is. Updates are still kept." });
+      break;
+    case "updatesOff":
+      out.push({ text: `Your folder shows the version${from}. Working folders aren't updated, as set in Settings. Updates are still kept.` });
+      break;
+  }
+  if (r.previousName) out.push({ text: `Now called ${r.fullName}. Its folder still has the old name.`, action: "move" });
+  if (r.unstarred) out.push({ text: "No longer starred. It's kept." });
+  if (r.lfs) out.push({ text: "Large files stored with Git LFS aren't kept, only their pointers." });
+  return out;
+}
+
+/** PRESERVED says what each kind of preserved version is. */
+export const PRESERVED: Record<string, string> = {
+  rewritten: "Before history was rewritten",
+  deletedRef: "Deleted on GitHub",
+  movedTag: "Before the tag moved",
+  repoGone: "When it went from GitHub",
+};
+
+/** refName shows a ref the way people say it: main, v1.2 (tag). */
+export function refName(ref: string): string {
+  if (ref.startsWith("refs/heads/")) return ref.slice(11);
+  if (ref.startsWith("refs/tags/")) return `${ref.slice(10)} (tag)`;
+  return ref;
 }

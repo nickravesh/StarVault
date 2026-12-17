@@ -1,0 +1,114 @@
+// Activity sentences (spec §2): one plain line per event, grouped by day.
+// The Go side stores a kind and a little data; the words live here.
+import type { ActivityEntry } from "$bindings/starvault/core/index/models";
+import { bytes, count, parseTime, plural } from "./format";
+
+export type Line = {
+  id: number;
+  at: Date;
+  /** text before the repo name, the repo name (a link), and text after. */
+  before: string;
+  repo?: { id: number; name: string };
+  after: string;
+};
+
+const num = (v: unknown): number => (typeof v === "number" ? v : 0);
+const str = (v: unknown): string => (typeof v === "string" ? v : "");
+
+/** goneWhy is the sentence ending for why GitHub doesn't serve a repo. */
+export function goneWhy(reason: string): string {
+  switch (reason) {
+    case "":
+    case "deleted":
+      return "";
+    case "dmca":
+      return "GitHub took it down after a DMCA notice";
+    case "tos":
+      return "GitHub disabled it";
+    default:
+      return "GitHub blocked it";
+  }
+}
+
+/** line turns an Activity entry into words. */
+export function line(e: ActivityEntry): Line {
+  const at = parseTime(e.at) ?? new Date();
+  const d = e.data ?? {};
+  const repo = e.repoId ? { id: e.repoId, name: e.repoName || "A repo" } : undefined;
+  const from = e.sourceLogin ? ` from @${e.sourceLogin}` : "";
+  const l = (before: string, after = "", r = repo): Line => ({ id: e.id, at, before, repo: r, after });
+
+  switch (e.kind) {
+    case "vaultCreated":
+      return l(`Started keeping the stars${from} in ${str(d.path)}`, "", undefined);
+    case "listingComplete":
+      return l(`Found all the stars${from}`, "", undefined);
+    case "newStars":
+      return l(`${plural(num(d.count), "new repo", "new repos")}${from}`, "", undefined);
+    case "updated":
+      return l(`${plural(num(d.count), "update", "updates")} downloaded`, "", undefined);
+    case "preservedSide": {
+      const n = num(d.count);
+      return l("", `: ${n === 1 ? "a branch or tag was" : `${count(n)} branches or tags were`} deleted or moved on GitHub, previous versions preserved`);
+    }
+    case "rewritten":
+      return l(
+        "",
+        d.folderKept
+          ? ": history rewritten on GitHub, previous version preserved. Your folder still shows the earlier version."
+          : ": history rewritten on GitHub, previous version preserved",
+      );
+    case "gone": {
+      const why = goneWhy(str(d.reason));
+      return l("", why ? ` is gone from GitHub: ${why}. Your copy is kept.` : " is gone from GitHub. Your copy is kept.");
+    }
+    case "back":
+      return l("", " is back on GitHub");
+    case "unstarred":
+      return l("", ` is no longer starred${from}. It's kept.`);
+    case "renamed":
+      return l(`${str(d.from)} is now called `, "");
+    case "folderMoved":
+      return l("Moved the folder of ", ` to ${str(d.to)}`);
+    case "cantUpdate":
+      return l("", ` hasn't updated for a day. ${str(d.sentence)}`.trimEnd());
+    case "listingSuspect":
+      return l(
+        `GitHub's list of stars${from} was missing ${plural(num(d.absent), "repo", "repos")}, so StarVault changed nothing and will look again`,
+        "",
+        undefined,
+      );
+    case "pausedWhileQuit":
+      return l("Updates were paused while StarVault was quit", "", undefined);
+    case "runaway":
+      return l("", `: history keeps being rewritten on GitHub (${bytes(num(d.bytes))} preserved today), so updates are held. Everything preserved so far is kept.`);
+    case "adopted":
+      return l("Found an existing copy of ", ` in ${str(d.folder)}`);
+    default:
+      return l(e.kind, "");
+  }
+}
+
+const dayFmt = new Intl.DateTimeFormat(undefined, { weekday: "long", day: "numeric", month: "long" });
+
+/** dayLabel is the heading of a day's group: Today, Yesterday, or a date. */
+export function dayLabel(d: Date, now: number): string {
+  const start = new Date(now);
+  start.setHours(0, 0, 0, 0);
+  const t = d.getTime();
+  if (t >= start.getTime()) return "Today";
+  if (t >= start.getTime() - 86_400_000) return "Yesterday";
+  return dayFmt.format(d);
+}
+
+/** groupByDay keeps the entries' order (newest first). */
+export function groupByDay(lines: Line[], now: number): { day: string; lines: Line[] }[] {
+  const out: { day: string; lines: Line[] }[] = [];
+  for (const ln of lines) {
+    const day = dayLabel(ln.at, now);
+    const last = out[out.length - 1];
+    if (last && last.day === day) last.lines.push(ln);
+    else out.push({ day, lines: [ln] });
+  }
+  return out;
+}

@@ -121,7 +121,7 @@ A release build ignores the development overrides and never uses the git on your
 | `cd frontend && npm run build` | **Ran**: ok | Writes `frontend/dist/`, which the Go binary embeds. `go build`, `go vet` and `go test` of the root package fail without it: `pattern all:frontend/dist: no matching files found`. |
 | `go vet ./...` | **Ran**: clean | `GOOS=windows go vet .` too. `GOOS=linux` needs cgo, so Linux is checked in CI. |
 | `go test ./...` | **Ran**: all packages ok | `vault` (about 60 s) and `gitengine` (about 25 s) are the slow ones: they build real git repos in temp folders. |
-| `go test -race ./core/vault/ ./core/index/` | **Ran**: ok, `vault` about 70 s per run | Give it `-timeout 20m`. One earlier run timed out at Go's default 10 minutes and didn't repeat in five more runs, so if it happens again, look at the goroutine dump it prints. |
+| `go test -race ./core/vault/ ./core/index/` | **Ran**: ok, `vault` about 70 s per run | Give it `-timeout 20m`. One earlier run timed out at Go's default 10 minutes because a forked git child hung before git ran; it didn't repeat in five more runs. After a timeout, stop the orphaned `vault.test` it leaves ([gotchas.md](gotchas.md#other-traps)). |
 | `go test -tags production ./core/gitengine/` | **Ran**: ok | Checks that release builds refuse the system git (`core/gitengine/prod_test.go`) |
 | `go run ./tools/soak -for 10m` | **Ran**: pass, 857 upstream changes, 60 preserved versions | Below |
 

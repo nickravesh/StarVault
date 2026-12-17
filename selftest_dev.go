@@ -30,17 +30,30 @@ import (
 //	STARVAULT_SELFTEST_VAULT=<folder>  the vault folder to create (required)
 //	STARVAULT_SELFTEST_LOGIN=<login>   the username to type (default maya-dev)
 //	STARVAULT_DATA_DIR=<folder>        required, so real data is never touched
+//
+// With STARVAULT_FAKE_CONTROL and STARVAULT_TIMESCALE set, it goes on to the
+// living vault (selftest_living_dev.go) before writing the results.
 type selfTest struct {
 	out, vaultDir, login string
 	app                  *application.App
+	win                  *application.WebviewWindow
+	svc                  *vault.Service
+	controlURL           string
 	started              time.Time
 
-	mu       sync.Mutex
-	marks    map[string]int64 // step → ms since launch
-	opened   string
-	errors   []string
-	notified []string
-	finished bool
+	mu           sync.Mutex
+	marks        map[string]int64 // step → ms since launch
+	opened       string
+	errors       []string
+	notified     []string
+	livingChecks []check
+	finished     bool
+}
+
+type check struct {
+	Name   string `json:"name"`
+	Pass   bool   `json:"pass"`
+	Detail string `json:"detail"`
 }
 
 // Budgets for the machine's part of the first minute (experiment E1 allows
@@ -58,7 +71,12 @@ func startSelfTest(app *application.App, win *application.WebviewWindow, vs *Vau
 	}
 	t := &selfTest{
 		out: out, vaultDir: os.Getenv("STARVAULT_SELFTEST_VAULT"), login: os.Getenv("STARVAULT_SELFTEST_LOGIN"),
-		app: app, started: time.Now(), marks: map[string]int64{},
+		app: app, win: win, started: time.Now(), marks: map[string]int64{},
+	}
+	timeout := selfTestTimeout
+	if control, ok := livingEnabled(); ok {
+		t.controlURL = control
+		timeout += livingTimeout*2 + 5*time.Minute
 	}
 	if t.vaultDir == "" || os.Getenv("STARVAULT_DATA_DIR") == "" {
 		log.Fatal("self-test: set STARVAULT_SELFTEST_VAULT and STARVAULT_DATA_DIR, so it never touches real data")
@@ -78,7 +96,7 @@ func startSelfTest(app *application.App, win *application.WebviewWindow, vs *Vau
 			win.ExecJS(strings.ReplaceAll(selfTestDriver, "__LOGIN__", string(login)))
 		}
 	})
-	time.AfterFunc(selfTestTimeout, func() { t.finish(fmt.Sprintf("gave up after %s", selfTestTimeout)) })
+	time.AfterFunc(timeout, func() { t.finish(fmt.Sprintf("gave up after %s", timeout)) })
 }
 
 // selfTestDriver acts on the page the way a person would. A thrown error
@@ -178,17 +196,33 @@ func (o testOpener) Open(_, dir string) error {
 	o.t.opened = dir
 	o.t.mu.Unlock()
 	o.t.note("opened")
-	go o.t.finish("")
+	go o.t.afterOpen()
 	return nil
 }
 
 func (o testOpener) Reveal(string) error { return nil }
+
+// afterOpen ends the first minute: on to the living vault, or the results.
+func (t *selfTest) afterOpen() {
+	t.mu.Lock()
+	again := t.marks["livingStarted"] != 0
+	t.mu.Unlock()
+	if again {
+		return // Open again, from the living vault's window steps
+	}
+	if t.controlURL != "" {
+		t.note("livingStarted")
+		t.living()
+	}
+	t.finish("")
+}
 
 // watch notes when the first repo turns Safe.
 func (t *selfTest) watch(svc *vault.Service) {
 	if t == nil {
 		return
 	}
+	t.svc = svc
 	svc.Subscribe(func(e vault.Event) {
 		if e.Change == nil {
 			return
@@ -216,11 +250,6 @@ func (t *selfTest) finish(failure string) {
 		y, ok2 := m[b]
 		return time.Duration(y-x) * time.Millisecond, ok1 && ok2
 	}
-	type check struct {
-		Name   string `json:"name"`
-		Pass   bool   `json:"pass"`
-		Detail string `json:"detail"`
-	}
 	var checks []check
 	add := func(name string, pass bool, detail string) { checks = append(checks, check{name, pass, detail}) }
 	add("opened a repo", t.opened != "", firstNonEmpty(failure, t.opened))
@@ -233,9 +262,19 @@ func (t *selfTest) finish(failure string) {
 	if d, ok := since("start", "opened"); ok {
 		add("Start → opened", d <= budgetOpen, fmt.Sprintf("%.1f s (budget %s)", d.Seconds(), budgetOpen))
 	}
+	if t.controlURL != "" {
+		checks = append(checks, t.livingChecks...)
+		if len(t.livingChecks) == 0 {
+			add("Living vault", false, firstNonEmpty(failure, "didn't run"))
+		}
+	}
 	failed := false
 	var b strings.Builder
-	fmt.Fprintf(&b, "First minute on %s/%s, as the user %s\n", runtime.GOOS, runtime.GOARCH, t.login)
+	title := "First minute"
+	if t.controlURL != "" {
+		title = "First minute and the living vault"
+	}
+	fmt.Fprintf(&b, "%s on %s/%s, as the user %s\n", title, runtime.GOOS, runtime.GOARCH, t.login)
 	for _, c := range checks {
 		mark := "PASS"
 		if !c.Pass {
@@ -245,6 +284,10 @@ func (t *selfTest) finish(failure string) {
 	}
 	fmt.Fprintf(&b, "ms since launch: page %d, profile shown %d, Start pressed %d, first Safe %d, opened %d\n",
 		m["page"], m["profile"], m["start"], m["firstSafe"], m["opened"])
+	if t.controlURL != "" {
+		fmt.Fprintf(&b, "living vault, ms since launch: all safe %d, changed upstream %d, all noticed %d, switched %d\n",
+			m["allSafe"], m["changed"], m["noticed"], m["switched"])
+	}
 	res, _ := json.MarshalIndent(map[string]any{
 		"os": runtime.GOOS + "/" + runtime.GOARCH, "login": t.login, "marksMs": m,
 		"opened": t.opened, "windowErrors": t.errors, "checks": checks, "failed": failed,

@@ -102,9 +102,13 @@ jobs:
 
       # The first minute in the real window, against the fake GitHub: type a
       # username, press Start, wait for a Safe repo, press Return (E1's
-      # machine part). A development build, which has the self-test.
-      - name: First minute, end to end
-        timeout-minutes: 8
+      # machine part). Then the living vault: the fake GitHub pushes,
+      # rewrites, deletes a branch, unstars and deletes repos; the app must
+      # notice and keep everything, and the window must show it in Activity
+      # and switch the rewritten folder. Schedules run 60× faster. A
+      # development build, which has the self-test.
+      - name: First minute and the living vault, end to end
+        timeout-minutes: 20
         run: |
           go build -o "bin/fakegithub$EXE" ./tools/fakegithub
           go build -o "bin/starvault-dev$EXE" .
@@ -112,10 +116,22 @@ jobs:
           for i in $(seq 1 180); do grep -q STARVAULT_GIT_BASE "$RUNNER_TEMP/fake.log" && break; sleep 1; done
           cat "$RUNNER_TEMP/fake.log"
           export $(grep '^STARVAULT_' "$RUNNER_TEMP/fake.log" | xargs)
-          export STARVAULT_DATA_DIR="$RUNNER_TEMP/sv-data" STARVAULT_DISK_MARGIN=1GB
+          export STARVAULT_DATA_DIR="$RUNNER_TEMP/sv-data" STARVAULT_DISK_MARGIN=1GB STARVAULT_TIMESCALE=60
           export STARVAULT_SELFTEST="$RUNNER_TEMP/selftest.json" STARVAULT_SELFTEST_VAULT="$RUNNER_TEMP/sv-vault"
           cirun -- $GUI "bin/starvault-dev$EXE"
 
-      - name: Report the first minute
+      - name: Report the first minute and the living vault
         if: always()
-        run: cirun notice "First minute on ${{ runner.os }}" "$RUNNER_TEMP/selftest.md"
+        run: cirun notice "First minute and living vault on ${{ runner.os }}" "$RUNNER_TEMP/selftest.md"
+
+      # Ten minutes of a fake GitHub that keeps changing, at 60× (ten hours
+      # of schedules): no lost refs, no stuck repos, no runaway growth. It
+      # stands in for the dogfooding week until the live run (phase 5).
+      - name: Soak
+        if: runner.os == 'Linux'
+        timeout-minutes: 25
+        run: cirun -- go run ./tools/soak -for 10m -summary "$RUNNER_TEMP/soak.md"
+
+      - name: Report the soak
+        if: always() && runner.os == 'Linux'
+        run: cirun notice "Soak on ${{ runner.os }}" "$RUNNER_TEMP/soak.md"

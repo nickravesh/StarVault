@@ -5,14 +5,33 @@
 //
 // It prints the two environment variables to start the app with. Release
 // builds ignore them (the overrides are compiled out with -tags production).
+//
+// It also prints a control URL that changes things the way they change on
+// GitHub, for trying the living vault by hand (the development self-test
+// uses it too):
+//
+//	curl "$STARVAULT_FAKE_CONTROL/push?repo=spf13/cobra"
+//	curl "$STARVAULT_FAKE_CONTROL/rewrite?repo=spf13/cobra"
+//	curl "$STARVAULT_FAKE_CONTROL/branch?repo=spf13/cobra&name=feature"
+//	curl "$STARVAULT_FAKE_CONTROL/delete-branch?repo=spf13/cobra&name=feature"
+//	curl "$STARVAULT_FAKE_CONTROL/unstar?repo=spf13/cobra"   (and /star)
+//	curl "$STARVAULT_FAKE_CONTROL/rename?repo=spf13/cobra&to=spf13/cobra2"
+//	curl "$STARVAULT_FAKE_CONTROL/delete?repo=spf13/cobra"   (and /block?reason=dmca, /restore)
+//	curl "$STARVAULT_FAKE_CONTROL/log"
+//
+// With -churn 2s it changes a random repo every 2 seconds.
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"log"
+	"net"
+	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"time"
 
 	"starvault/core/testsupport"
@@ -28,6 +47,8 @@ func main() {
 	n := flag.Int("n", 60, "number of starred repos")
 	login := flag.String("login", "maya-dev", "the fake user's login")
 	delay := flag.Duration("delay", 400*time.Millisecond, "delay per API request, to make streaming visible")
+	churn := flag.Duration("churn", 0, "change a random repo this often (0: never)")
+	seed := flag.Int64("seed", 1, "random seed for -churn")
 	flag.Parse()
 	if *root == "" {
 		flag.Usage()
@@ -71,10 +92,81 @@ func main() {
 		})
 	}
 	gh.AddUser(u)
+	world := testsupport.NewWorld(gh, fx, *login)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		log.Fatal(err)
+	}
+	go func() { log.Fatal(http.Serve(ln, control(world))) }()
 
 	fmt.Printf("STARVAULT_GITHUB_API=%s\nSTARVAULT_GIT_BASE=%s\n", gh.URL(), fx.BaseURL())
+	fmt.Printf("STARVAULT_FAKE_CONTROL=http://%s\n", ln.Addr())
 	fmt.Printf("Fake user: %s (%d stars). Ctrl-C to stop.\n", *login, *n)
-	stop := make(chan os.Signal, 1)
-	signal.Notify(stop, os.Interrupt)
-	<-stop
+
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer cancel()
+	if *churn > 0 {
+		// The large repos stay as they are: they're held or current-only.
+		big := map[int64]bool{1007: true, 1013: true}
+		go func() {
+			if err := world.Churn(ctx, *churn, *seed, func(id int64) bool { return big[id] }); err != nil {
+				log.Printf("churn stopped: %v", err)
+			}
+		}()
+		fmt.Printf("Changing a random repo every %s.\n", *churn)
+	}
+	<-ctx.Done()
+}
+
+// control serves the change endpoints listed in the package comment.
+func control(w *testsupport.World) http.Handler {
+	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		action := strings.Trim(r.URL.Path, "/")
+		if action == "log" {
+			fmt.Fprintln(rw, strings.Join(w.Log(), "\n"))
+			return
+		}
+		name := r.FormValue("repo")
+		id, ok := w.Find(name)
+		if !ok {
+			http.Error(rw, fmt.Sprintf("no repo %q", name), http.StatusNotFound)
+			return
+		}
+		var err error
+		switch action {
+		case "push":
+			err = w.Push(id)
+		case "rewrite":
+			err = w.Rewrite(id)
+		case "branch":
+			err = w.Branch(id, r.FormValue("name"))
+		case "delete-branch":
+			err = w.DeleteBranch(id, r.FormValue("name"))
+		case "unstar":
+			err = w.Unstar(id)
+		case "star":
+			err = w.Star(id)
+		case "rename":
+			err = w.Rename(id, r.FormValue("to"))
+		case "delete":
+			err = w.Delete(id)
+		case "block":
+			reason := r.FormValue("reason")
+			if reason == "" {
+				reason = "dmca"
+			}
+			err = w.Block(id, reason)
+		case "restore":
+			err = w.Restore(id)
+		default:
+			http.Error(rw, "unknown action "+action, http.StatusNotFound)
+			return
+		}
+		if err != nil {
+			http.Error(rw, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		fmt.Fprintf(rw, "%s %s: done\n", action, name)
+	})
 }

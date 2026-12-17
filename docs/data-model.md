@@ -1,16 +1,16 @@
 # Data model
 
-> Verified against commit `d915266` (branch `phase-1-first-minute`) on 2026-12-11. The design is [system design §3.3 and §3.5](redesign/03-system-design.md#35-data-model-index). Phase 1 builds a subset of it, described here.
+> Verified against commit `1e733d8` (branch `phase-2-living-vault`) on 2026-12-17. The design is [system design §3.3 and §3.5](redesign/03-system-design.md#35-data-model-index). Phases 1 and 2 build a subset of it, described here.
 
 StarVault keeps state in two places: **StarVault's data folder**, which holds the index and is private to one computer, and **the vault folder**, which holds the repos and describes itself well enough to be reopened on another computer without the index ([ADR-004](redesign/decisions/ADR-004-index-storage.md)).
 
 ## StarVault's data folder
 
-Where it is: `platform.DataDir()` (`core/platform/dirs.go:18`). On macOS that's `~/Library/Application Support/StarVault`, on Windows `%AppData%\StarVault`, and on Linux `$XDG_DATA_HOME/StarVault` or `~/.local/share/StarVault`. `STARVAULT_DATA_DIR` replaces it in any build ([configuration.md](configuration.md#environment-variables)). The shell creates it with mode `0700` (`vaultservice.go:48`).
+Where it is: `platform.DataDir()` (`core/platform/dirs.go:18`). On macOS that's `~/Library/Application Support/StarVault`, on Windows `%AppData%\StarVault`, and on Linux `$XDG_DATA_HOME/StarVault` or `~/.local/share/StarVault`. `STARVAULT_DATA_DIR` replaces it in any build ([configuration.md](configuration.md#environment-variables)). The shell creates it with mode `0700` (`vaultservice.go:45`).
 
 ```
 <data folder>/
-  settings.json            {"lastVault": "/Users/you/StarVault"}
+  settings.json            the last vault and the user's choices (below)
   vaults/<vault id>/
     index.db               the vault's SQLite index (WAL mode, so -wal and -shm files sit beside it)
   git/
@@ -20,9 +20,19 @@ Where it is: `platform.DataDir()` (`core/platform/dirs.go:18`). On macOS that's 
 
 | File | Written by | Read by |
 |---|---|---|
-| `settings.json` | `writeSettings`, atomically, mode `0600`, on create and every open (`core/vault/create.go:90`, `:232`, `:328`) | `OpenLastVault` (`core/vault/create.go:245`) |
-| `vaults/<id>/index.db` | `index.Open` (`core/index/db.go:36`), at the path from `indexFor` (`core/vault/service.go:244`) | The open vault |
+| `settings.json` | `updateSettings`, atomically, mode `0600`: on create and every open, and when the user answers the first-close sheet, changes Settings, pauses or resumes (`core/vault/create.go:121`) | `OpenLastVault`, the shell's close handling, the reconciler's pause (`core/vault/create.go:110`) |
+| `vaults/<id>/index.db` | `index.Open` (`core/index/db.go:36`), at the path from `indexFor` (`core/vault/service.go:292`) | The open vault |
 | `git/config`, `git/no-hooks/` | `gitengine.New`, rewritten each time an engine is made for a vault (`core/gitengine/engine.go:61`) | git, through `GIT_CONFIG_GLOBAL` and `core.hooksPath` |
+
+**`settings.json`** (`core/vault/create.go:44`):
+
+| Field | Meaning |
+|---|---|
+| `lastVault` | The vault to reopen at launch |
+| `keepRunning` | Missing until the first-close sheet is answered. `true`: closing the window hides it and updates go on from the tray. `false`: closing the window quits. |
+| `startAtLogin` | Whether StarVault registered itself to start at login |
+| `notifications` | Missing means on. `false` turns notifications off. |
+| `pausedUntil` | Set while updates are paused. Year 9999 means until resumed. |
 
 The prototype's `~/.starvault/config.json` is not read by this code. The redesign plans an importer for it in phase 3 ([roadmap](redesign/04-roadmap.md#moving-existing-users-and-data)).
 
@@ -64,27 +74,38 @@ The prototype's `~/.starvault/config.json` is not read by this code. The redesig
 | `fullName` | `owner/repo` when kept |
 | `history` | `full` or `current` |
 | `keptAt` | UTC time the copy was placed |
-| `head`, `defaultBranch` | The commit checked out and its branch. Omitted for an empty repo. |
-| `starredBy` | Defined but not written in phase 1 |
+| `head`, `defaultBranch` | The commit StarVault last put in the folder and its branch. Omitted for an empty repo. |
+| `starredBy` | Defined but not written yet |
 
-A sidecar is only trusted if the repo folder and its `.git` are plain directories (not symlinks), and `githubId` and `history` are set (`core/gitengine/clone.go:332`).
+A sidecar is only trusted if the repo folder and its `.git` are plain directories (not symlinks), and `githubId` and `history` are set. It's rewritten after every update that changed something and after Move folder, so its name, history and head stay current (`core/vault/executor.go:239`).
 
-**Baseline refs.** After cloning, the engine copies every `refs/remotes/origin/*` to `refs/starvault/heads/*` and every tag to `refs/starvault/tags/*` (`core/gitengine/clone.go:97`). Nothing reads them in phase 1. Phase 2's promotion will compare later fetches against them.
+**StarVault's refs** in each repo ([ADR-005](redesign/decisions/ADR-005-preservation.md)):
+
+| Refs | What they are |
+|---|---|
+| `refs/starvault/heads/*`, `refs/starvault/tags/*` | **Authoritative**: what StarVault holds of each upstream branch and tag. Written after cloning (the baseline) and by each promotion. |
+| `refs/starvault/incoming/*` | Scratch: where each fetch lands before promotion compares it with the authoritative refs |
+| `refs/starvault/preserved/<kind>/<UTC>-<sha7>/<heads\|tags>/<name>` | **Preserved versions**: old tips upstream dropped. Kinds: `rewritten`, `deletedRef`, `movedTag`, `repoGone`. Never deleted by StarVault. |
+| `refs/remotes/origin/*`, `refs/tags/*` | Plain-git copies kept in step after each promotion, so `git log origin/main` works in the folder. The user's own tags are left alone. |
+
+git's own garbage collection is off for vault repos (`gc.auto=0`, `gc.pruneExpire=never`), so everything a ref points at stays (K9).
 
 ## The index (SQLite)
 
 One file per vault, opened by `index.Open` (`core/index/db.go:36`) with `busy_timeout(10000)`, `journal_mode(WAL)`, `synchronous(NORMAL)` and `foreign_keys(1)`. There's one writer connection and a pool of up to four `query_only` readers (`core/index/db.go:40`). The driver is `modernc.org/sqlite`, pure Go, so no cgo is needed.
 
-The schema is `core/index/migrations/0001_init.sql`. All tables are `STRICT`. Times are UTC text in the fixed-width layout `2006-01-02T15:04:05.000000000Z`, so they compare correctly as strings, and a zero time is stored as `NULL` (`core/index/db.go:126`).
+The schema is `core/index/migrations/0001_init.sql` (phase 1) plus `0002_living.sql` (phase 2: updates, preservation, disappearance and Activity). All tables are `STRICT`. Times are UTC text in the fixed-width layout `2006-01-02T15:04:05.000000000Z`, so they compare correctly as strings, and a zero time is stored as `NULL` (`core/index/db.go:126`).
 
 ```mermaid
 erDiagram
   SOURCES ||--o{ MEMBERSHIPS : has
   REPOS ||--o{ MEMBERSHIPS : "belongs via"
+  SOURCES ||--o{ SOURCE_PAGES : "read as"
   REPOS ||--o| OPERATIONS : "in flight"
+  REPOS ||--o{ PRESERVED_VERSIONS : keeps
   REPOS ||--|| REPOS_FTS : "indexed by"
   META {
-    text key PK "only 'revision'"
+    text key PK "revision, last_running_at"
     text value
   }
   SOURCES {
@@ -92,8 +113,27 @@ erDiagram
     text kind "stars | added"
     int github_user_id UK "identity; null for added"
     text login "current"
-    text page_etags_json
+    int pages
+    int cursor "next round-robin page"
+    text last_checked_at
+    int complete_listings
     text last_complete_listing_at
+  }
+  SOURCE_PAGES {
+    int source_id PK
+    int page PK
+    text etag
+    text repo_ids_json
+    text checked_at
+  }
+  PRESERVED_VERSIONS {
+    int id PK
+    int repo_id
+    text kind "rewritten | deletedRef | movedTag | repoGone"
+    text original_ref
+    text preserved_ref UK
+    text commit_id
+    text preserved_at
   }
   REPOS {
     int id PK
@@ -108,16 +148,24 @@ erDiagram
     text problem_code
     text problem_since
     text next_attempt_at
+    int attempts
+    text next_check_at
+    text gone_check_at
+    text gone_reason
+    text folder_state
+    text folder_head
+    text previous_name
   }
   MEMBERSHIPS {
     int source_id PK
     int repo_id PK
     text starred_at
     text left_at
+    int absent_listings
   }
   OPERATIONS {
     int repo_id PK
-    text kind "download"
+    text kind "download | update"
     text started_at
     text staging_path
   }
@@ -133,59 +181,78 @@ erDiagram
 
 ### `meta` (`0001_init.sql:4`)
 
-One row, `revision`, seeded at `0`. It's the index's change counter: it only grows, and it persists across launches. `DB.write` runs each write in one transaction and bumps it in the same transaction when the write reports a visible change (`core/index/db.go:148`). Every library page and summary carries the revision it was read at (`core/index/read.go:114`, `core/index/read.go:330`).
+Two keys. `last_running_at` is the reconciler's heartbeat, so the next launch knows how long StarVault was quit. `revision`, seeded at `0`, is the index's change counter: it only grows, and it persists across launches. `DB.write` runs each write in one transaction and bumps it in the same transaction when the write reports a visible change (`core/index/db.go:149`). Every library page and summary carries the revision it was read at.
 
-Writes that always bump it: `EnsureStarSource`, `MarkListingComplete`, `StartOperation`, `CancelOperation`, `FinishDownload` and `FailOperation`. Writes that bump it only when a row actually changed: `UpsertStars`, `ClearOperations`, `SetHold` and `ReleaseHolds`. Writes that never do, because nothing visible changes: `SetPageETag` and `AddActivity` (`core/index/write.go:84`, `core/index/write.go:305`).
+Most writes bump it. `AddActivity` does too, since phase 2, because the Activity view shows it. Writes that bump it only when a row actually changed include `UpsertStars`, `ClearOperations`, `SetHold` and `ReleaseHolds`. Writes that never do, because nothing visible changes: `RecordPage` and `TouchPage` (the star pages' bookkeeping, `core/index/write.go:118`, `:134`) and `SetMeta`.
 
 ### `sources` (`0001_init.sql:11`)
 
-Where repos come from. Phase 1 only creates `stars` sources, one per GitHub user, keyed by `github_user_id`. `EnsureStarSource` upserts it and keeps `login` current (`core/index/write.go:24`).
+Where repos come from. Only `stars` sources exist so far, one per GitHub user, keyed by `github_user_id`. `EnsureStarSource` upserts it and keeps `login` current (`core/index/write.go:44`).
 
-| Column | Use in phase 1 |
+| Column | Use |
 |---|---|
-| `kind` | Always `stars`. `added` ("Added by you") is in the schema and in `from:added`, but nothing creates one. |
+| `kind` | Always `stars`. `added` ("Added by you") is in the schema and in `from:added`, but nothing creates one before phase 4. |
 | `github_user_id` | Identity of the user whose stars these are |
 | `login` | The current login, refreshed on each `EnsureStarSource` |
-| `page_etags_json` | `{page: etag}` from each star page read (`core/index/write.go:73`). Stored for phase 2's hourly checks; phase 1 always reads pages in full (`core/vault/listing.go:29`). |
-| `last_complete_listing_at` | Set when the last page has been read. A source without it resumes listing at the next open (`core/vault/create.go:335`). |
+| `pages`, `cursor`, `cycle_started_at` | The page count at the last read of the last page; the next page for round-robin; when the current full pass began ([key-flows.md § 9](key-flows.md#9-hourly-star-checks)) |
+| `last_checked_at` | The last time page 1 was read: the hourly check |
+| `complete_listings`, `last_complete_listing_at` | How many complete listings there have been, and the last one. A source with none is still on its first listing, which resumes at the next open and never judges absences. |
 | `created_at`, `removed_at` | Creation time. `removed_at` is only ever cleared, never set. |
 
 ### `repos` (`0001_init.sql:22`)
 
-One row per GitHub repo, keyed by `github_id`. `UpsertStars` inserts it from a star page, and on later pages only updates the upstream facts (name, size, push time, branch, description, topics, language, stars, archived, fork) **and only when one differs**, so an unchanged page doesn't bump the revision (`core/index/write.go:110`).
+One row per GitHub repo, keyed by `github_id`. `UpsertStars` inserts it from a star page, and on later pages only updates the upstream facts (name, size, push time, branch, description, topics, language, stars, archived, fork) **and only when one differs**, so an unchanged page doesn't bump the revision (`core/index/write.go:191`). A changed name also sets `previous_name`.
 
 | Column | Meaning | Written by |
 |---|---|---|
 | `github_id`, `full_name` | Identity, and the current `owner/repo` | `UpsertStars` |
-| `folder` | Path relative to the vault, unique ignoring case; `NULL` until kept | `FinishDownload` (`core/index/write.go:228`) |
+| `folder` | Path relative to the vault, unique ignoring case; `NULL` until kept | `FinishDownload` (`core/index/work.go:201`), `SetFolder` (Move folder) |
 | `history` | `full` or `current`, from the [history policy](#history-policy) at first insert, then what was actually kept | `UpsertStars` (insert only), `FinishDownload` |
-| `hold` | Why the repo waits for the user: `size` at insert for repos over 8 GB, `disk` when the checked-out files wouldn't fit. `spaceLimit` and `runaway` are defined but never set. | `UpsertStars` (insert only), `SetHold`, `ReleaseHolds` |
-| `allowed` | The history the user allowed for a held repo. **Nothing writes it in phase 1**, so a size hold never ends. | — |
-| `upstream` | What GitHub last said. Always `present` in phase 1. | `UpsertStars` |
+| `hold` | Why the repo waits for the user: `size` at insert for repos over 8 GB, `disk` when the checked-out files wouldn't fit, `runaway` when preserved versions grew too fast. `spaceLimit` is defined but never set. | `UpsertStars` (insert only), `SetHold`, `HoldRunaway`, `ReleaseHolds` |
+| `allowed` | The history the user allowed for a held repo. **Nothing writes it yet** (phase 3), so a size or runaway hold doesn't end. | — |
+| `upstream` | What GitHub last said: `present`, `gone` (two 404s at least an hour apart), `blocked`, or `unknown` | `UpsertStars`, the probes (`core/index/probes.go`) |
 | `upstream_size_kb`, `upstream_pushed_at`, `default_branch`, `description`, `topics_json`, `language`, `stars`, `archived`, `fork` | GitHub's facts from the star list | `UpsertStars` |
-| `pushed_at_seen` | `upstream_pushed_at` at the time of the last copy, for phase 2's change check | `FinishDownload` |
+| `pushed_at_seen` | `upstream_pushed_at` when the last download or update began. A repo whose `upstream_pushed_at` differs is due (`ChangedRepos`). | `FinishDownload`, `FinishUpdate` |
 | `disk_bytes` | Measured size of the repo folder | `FinishDownload` |
 | `last_updated_at` | When a copy was placed. **`NULL` means no copy yet.** | `FinishDownload` |
-| `last_checked_at` | Last attempt, successful or not | `FinishDownload`, `FailOperation` |
-| `next_attempt_at` | When a failed repo may be tried again | `FailOperation`, cleared by `FinishDownload` |
-| `problem_code`, `problem_sentence`, `problem_detail` | The repo's current problem | `FailOperation`, cleared by `FinishDownload` |
-| `problem_since` | Start of the current run of failures; kept by `COALESCE` across later failures (`core/index/write.go:248`) | `FailOperation`, cleared by `FinishDownload` |
+| `last_checked_at` | Last attempt, successful or not | `FinishDownload`, `FinishUpdate`, `FailOperation` |
+| `next_check_at` | When the routine check is due: 24 h ± 2 h after the last success, weekly for archived repos. The migration spreads existing copies over the first day. | `FinishDownload`, `FinishUpdate`, `DueNow` (Update now) |
+| `next_attempt_at`, `attempts` | When a failed repo may be tried again, and how many failures in a row (so backoff survives a relaunch) | `FailOperation`, cleared on success |
+| `problem_code`, `problem_sentence`, `problem_detail` | The repo's current problem | `FailOperation`, cleared on success |
+| `problem_since`, `problem_noted_at` | Start of the current run of failures (kept by `COALESCE` across later failures); when *Can't update* was recorded, so it's announced once per run | `FailOperation`, `NoteCantUpdate`, cleared on success |
+| `gone_check_at`, `gone_check_reason` | When the next by-id probe is due, and why: `absent` (two complete listings without it), `git` (git said not found) or `gone` (the daily reappearance probe) | `ApplyCompleteListing`, `ScheduleProbe`, the probes |
+| `gone_suspect_since`, `gone_reason`, `gone_at` | The first 404; `deleted` or GitHub's block reason (`dmca`, `tos`, …); when it was confirmed | The probes |
+| `previous_name` | The old name after a rename, until Move folder | `UpsertStars`, `ProbePresent`, `SetFolder` |
+| `folder_state`, `folder_head`, `folder_branch`, `folder_commit_at`, `rewritten_at` | Why the folder doesn't show GitHub's version (`''` when it does; `rewritten`, `yourChanges`, `otherBranch`, `updatesOff`), the commit StarVault last put there, its branch and commit time, and the last upstream rewrite of that branch ([key-flows.md § 8](key-flows.md#8-updating-a-kept-repo)) | `FinishUpdate`, `SetFolderState` |
+| `lfs`, `submodules` | Facts about the tree, for the detail pane's sentence | `FinishUpdate` |
+| `preserved_bytes`, `preserved_count` | What preserving has cost | `FinishUpdate`, `AddPreserved` |
+| `runaway_since`, `runaway_bytes` | The runaway guard's 24-hour window | `FinishUpdate` |
 | `first_seen_at` | When the repo first appeared | `UpsertStars` |
 | `removed_at` | Tombstone. Never set in phase 1. | — |
 
-`repos_download_order` is a partial index on `(upstream_size_kb, id)` over repos with no copy, the order `NextDownloads` uses (`0001_init.sql:53`, `core/index/write.go:177`).
+`repos_download_order` is a partial index on `(upstream_size_kb, id)` over repos with no copy, the order `NextDownloads` uses (`0001_init.sql:53`). `repos_due` and `repos_gone_check` index the routine checks and the probes (`0002_living.sql`).
 
 ### `memberships` (`0001_init.sql:55`)
 
-Which source a repo belongs to, and when it was starred (`starred_at`, from `application/vnd.github.star+json`). Upserted with each star page (`core/index/write.go:137`). `left_at` would record an unstar, but phase 1 never sets it, so `is:unstarred` matches nothing yet. The default sort, newest star first, uses the latest `starred_at` (`core/index/read.go:73`).
+Which source a repo belongs to, and when it was starred (`starred_at`, from `application/vnd.github.star+json`). Upserted with each star page; a repo that's listed again gets `left_at` cleared and `absent_listings` reset, so re-starring needs no new download (`core/index/write.go:275`). `absent_listings` counts complete listings in a row without the repo; at 2 a probe is scheduled. `left_at` is set when the probe finds the repo still on GitHub, which is what `is:unstarred` matches. The default sort, newest star first, uses the latest `starred_at` (`core/index/read.go:73`).
 
 ### `operations` (`0001_init.sql:65`)
 
-In-flight work: at most one row per repo. `StartOperation` adds it when a download begins (`core/index/write.go:210`), and `FinishDownload`, `FailOperation` or `CancelOperation` deletes it. **Every row is deleted when a vault opens** (`core/index/write.go:198`, called at `core/vault/create.go:321`), because work is recomputed from facts. A row makes the repo's status Updating.
+In-flight work: at most one row per repo, `download` or `update`. `StartOperation` adds it (`core/index/work.go:153`), and `FinishDownload`, `FinishUpdate`, `FailOperation` or `CancelOperation` deletes it. **Every row is deleted when a vault opens** (`core/index/work.go:141`), because work is recomputed from facts. A row makes the repo's status Updating.
 
 ### `activity` (`0001_init.sql:73`)
 
-An append-only log. Phase 1 writes three kinds (`vaultCreated`, `listingComplete`, `adopted`) and nothing reads them yet (`core/vault/create.go:215`, `core/vault/listing.go:81`, `core/vault/scheduler.go:284`).
+The log behind the Activity view, read newest first in pages (`core/index/activity.go:97`). Kinds: `vaultCreated`, `listingComplete`, `adopted`, `newStars`, `updated`, `preservedSide`, `rewritten`, `runaway`, `gone`, `back`, `unstarred`, `renamed`, `folderMoved`, `cantUpdate`, `listingSuspect` and `pausedWhileQuit`. `data_json` holds what the line needs (counts, reasons, names). The window words each kind (`frontend/src/lib/activity.ts`).
+
+`updated` and `preservedSide` are **collapsed**: one row per day (or per repo per day) whose count grows, remembering up to a few repo ids, so a busy vault doesn't flood the log (`AddDailyActivity`, `core/index/activity.go:47`).
+
+### `source_pages` (`0002_living.sql`)
+
+One row per star-list page: its ETag, the GitHub ids it held in order, and when it was checked. Keeping the ids means a `304 Not Modified` still says what's on the page, so pages can be checked round-robin and a complete listing can be assembled from pages read at different times (`RecordPage`, `TouchPage`, `core/index/write.go:118`, `:134`). Phase 1's `sources.page_etags_json` is dropped by the migration, because it stored ETags without the pages' contents.
+
+### `preserved_versions` (`0002_living.sql`)
+
+One row per preserved ref ([the refs above](#the-vault-folder)): kind, the ref upstream had, the preserved ref's name, the commit and when. `opened_path` is for opening a preserved version (phase 4). The detail pane lists them with **Copy commit ID** (`AddPreserved`, `PreservedVersions`, `core/index/probes.go:203`, `:219`).
 
 ### `repos_fts` (`0001_init.sql:82`)
 
@@ -193,7 +260,7 @@ An FTS5 external-content table over `full_name`, `description`, `topics_json` an
 
 ### Migrations
 
-Migrations are the embedded `migrations/*.sql` files, applied in name order, each in its own transaction, which also sets `PRAGMA user_version` to the file's position (`core/index/db.go:89`). `SchemaVersion()` is the number of files (`core/index/db.go:73`). An index whose `user_version` is higher than this build knows fails with `ErrNewerFormat`, which the vault reports as `vault.newerFormat` without touching anything (`core/index/db.go:98`, `core/vault/create.go:295`). `TestMigrateReopenAndNewer` covers both (`core/index/index_test.go:35`).
+Migrations are the embedded `migrations/*.sql` files, applied in name order, each in its own transaction, which also sets `PRAGMA user_version` to the file's position (`core/index/db.go:89`). `SchemaVersion()` is the number of files (`core/index/db.go:73`). An index whose `user_version` is higher than this build knows fails with `ErrNewerFormat`, which the vault reports as `vault.newerFormat` without touching anything (`core/index/db.go:98`, `core/vault/create.go:295`). `TestMigrateReopenAndNewer` covers both (`core/index/index_test.go:35`). `TestMigrateFromPhase1` builds a phase 1 index, migrates it and checks its data is kept (`core/index/living_test.go:14`).
 
 ## Derived status
 
@@ -211,7 +278,7 @@ The facts map like this: `HasCopy` is `last_updated_at IS NOT NULL`, `Busy` is "
 
 `TestStatusSQLMatchesDerive` inserts all 480 combinations of the facts (4 upstreams × 3 problem ages × 5 holds × 2 allowed × 2 copy × 2 busy), checks the SQL status against `DeriveStatus` for each, and checks that the `is:` filters agree (`core/index/index_test.go:104`; **Ran**). `TestDeriveStatus` covers the Go rules alone (`core/domain/status_test.go:8`).
 
-Which statuses phase 1 can actually produce (**Inferred** from what writes the facts): **Updating** for repos not yet kept or downloading, **Safe** once kept, **Needs your OK** for repos over 8 GB or held for disk space, and **Can't update** for a repo whose downloads have failed for more than 24 h. **Gone from GitHub** can't happen yet, because nothing sets `upstream` to anything but `present`.
+Since phase 2 every status can happen: **Updating** for repos not yet kept or with an operation in flight (a routine update makes a kept repo Updating for a moment), **Safe** once kept, **Needs your OK** for repos over 8 GB, held for disk space or held as a runaway, **Can't update** for a repo whose downloads or updates have failed for more than 24 h, and **Gone from GitHub** once a probe confirms it ([key-flows.md § 10](key-flows.md#10-stars-that-change-new-unstarred-renamed-gone)). Folder states, "no longer starred" and "now called" aren't statuses: they're clauses in the detail pane's sentence (`frontend/src/lib/status.ts`).
 
 The window maps each status to a glyph, a word and a colour (`frontend/src/lib/status.ts:7`), and the **Status** sort orders needsOK, cantUpdate, gone, updating, safe (`core/index/status.go:26`).
 
@@ -227,37 +294,41 @@ The window maps each status to a glyph, a word and a colour (`frontend/src/lib/s
 
 The policy is decided once. A known repo's `history` and `hold` aren't recalculated when its size changes on a later page (`core/index/write.go:114`).
 
-**Size estimates** (`core/domain/history.go:27`): full history is estimated at 2.0 × GitHub's size, current version only at 0.6 ×. A download reserves 1.5 × its estimate, at least 1 MiB (`core/vault/scheduler.go:68`). The library shows the measured `disk_bytes` once a repo is kept, and the estimate before that, flagged by `sizeIsEstimate` (`core/index/read.go:67`). All these factors live in `core/domain/tuning.go:20`.
+**Size estimates** (`core/domain/history.go:27`): full history is estimated at 2.0 × GitHub's size, current version only at 0.6 ×. A download reserves 1.5 × its estimate, an update a tenth of the repo's size, both at least 1 MiB (`core/vault/reconcile.go:246`). The library shows the measured `disk_bytes` once a repo is kept, and the estimate before that, flagged by `sizeIsEstimate` (`core/index/read.go:67`). All these factors live in `core/domain/tuning.go:20`.
 
 ## Problems
 
 A `domain.Problem` is a typed reason something can't progress: a stable `code`, a `scope` (`vault`, `source`, `repo` or `input`), a user `sentence`, a technical `detail` with control characters stripped and cut at 2,000 bytes, a `retry` hint (`never`, `auto` with an optional time, or `user`) and suggested `actions` (`core/domain/problem.go:50`, `core/domain/problem.go:84`).
 
 Problems live at two levels:
-- **Repo problems** are stored in `repos.problem_*` with `next_attempt_at`, by `FailOperation`. They drive the Can't update status.
-- **The vault problem** is held in memory on the open vault, one at a time, and shown in the summary line (`core/vault/listing.go:122`, `frontend/src/lib/summary.ts:19`). It's how a disk pause, being offline or GitHub's rate limit is shown. It isn't stored, so it disappears on relaunch until the condition recurs.
+- **Repo problems** are stored in `repos.problem_*` with `next_attempt_at` and `attempts`, by `FailOperation`. They drive the Can't update status.
+- **The vault problem** is held in memory on the open vault, one at a time, and shown in the summary line (`setProblem`, `core/vault/reconcile.go:414`; `frontend/src/lib/summary.ts:36`). It's how a disk pause, being offline or GitHub's rate limit is shown. It isn't stored, so it disappears on relaunch until the condition recurs.
 
 | Code | Produced when |
 |---|---|
-| `net.offline` | GitHub or git can't be reached (`core/github/client.go:324`, `core/gitengine/clone.go:277`) |
-| `github.rateLimited` | GitHub's limit is spent, or would be (`core/github/client.go:315`) |
-| `github.userNotFound` | No such user (`core/github/client.go:113`) |
+| `net.offline` | GitHub or git can't be reached (`core/github/client.go:404`, `core/gitengine/clone.go:280`) |
+| `github.rateLimited` | GitHub's limit is spent, or would be (`core/github/client.go:395`) |
+| `github.userNotFound` | No such user |
 | `github.failed` | GitHub refused or failed a request, or sent an unreadable reply |
-| `input.login`, `input.path` | The username or vault folder isn't acceptable (`core/github/login.go:42`, `core/vault/create.go:103`) |
-| `git.failed` | A clone failed: repo not found or private, connection dropped, unsafe content, or anything else (`core/gitengine/clone.go:266`) |
-| `git.missing` | No usable git, or one older than 2.40 (`core/gitengine/engine.go:87`, `core/vault/create.go:353`) |
-| `disk.margin` | A download would cut into the disk margin, or git hit a full disk (`core/vault/scheduler.go:100`, `core/gitengine/clone.go:290`) |
-| `vault.exists` | A vault is already open (`core/vault/create.go:177`) |
-| `vault.missing` | The last vault's folder or `vault.json` is gone or damaged (`core/vault/create.go:281`) |
+| `input.login`, `input.path` | The username or vault folder isn't acceptable (`core/github/login.go:42`, `core/vault/create.go:138`) |
+| `git.notFound` | GitHub refused a clone or fetch the way it does for repos it won't show: not found, 401, 404 (G8). Schedules a by-id probe. (`core/gitengine/clone.go:285`) |
+| `git.throttled` | GitHub closed or refused the transfer the way it does under load (G10). Halves concurrency. |
+| `git.failed` | A clone or fetch failed some other way: a 403, unsafe content, or anything else (`core/gitengine/clone.go:278`) |
+| `git.missing` | No usable git, or one older than 2.40 (`core/gitengine/engine.go:87`) |
+| `repo.folderMissing` | A kept repo's folder isn't there any more |
+| `repo.folderBusy` | Switch to GitHub's version refused: another git program is working in the folder, or it has changes or commits of the user's (`core/gitengine/update.go:660`) |
+| `disk.margin` | An operation would cut into the disk margin, or git hit a full disk (`core/vault/reconcile.go:370`) |
+| `vault.exists` | A vault is already open |
+| `vault.missing` | The last vault's folder or `vault.json` is gone or damaged (`core/vault/create.go:316`) |
 | `vault.newerFormat` | The vault or index was written by a newer StarVault |
 | `vault.none` | No vault yet: the window shows the welcome screen |
 | `repo.notFound` | No repo with that id, or a 404 from GitHub before it's reinterpreted |
-| `open.failed` | A repo couldn't be opened or revealed, or isn't downloaded yet (`core/vault/queries.go:130`) |
-| `internal` | Anything unexpected. The shell logs these (`vaultservice.go:86`). |
+| `open.failed` | A repo couldn't be opened or revealed, or isn't downloaded yet |
+| `internal` | Anything unexpected. The shell logs these (`vaultservice.go:90`). |
 
 ## Summary counts
 
-`Counts` returns the summary line's figures for non-removed repos (`core/index/read.go:318`): the count per status, with every status present even at zero; `keptBytes`, the measured size of kept repos; `remainingBytes`, the estimated size of repos still to download, not counting held ones; and `currentOnly` with `currentOnlySavedBytes`, counting unheld current-version-only repos and the space that saves (the 2.0 − 0.6 difference in estimates).
+`Counts` returns the summary line's figures for non-removed repos (`core/index/read.go:367`): the count per status, with every status present even at zero; `keptBytes`, the measured size of kept repos; `remainingBytes`, the estimated size of repos still to download, not counting held ones; `currentOnly` with `currentOnlySavedBytes`, counting unheld current-version-only repos and the space that saves (the 2.0 − 0.6 difference in estimates); `unstarred`, for the sidebar; `toDownload`, repos with no copy that aren't held or gone, which is what makes the summary line and the tray say "downloading" (a routine update doesn't); and `lastCheckedAt`, when a star list was last read ("checked 12 min ago").
 
 ## Find
 
@@ -271,7 +342,7 @@ The library's search box takes the Find grammar ([spec §3.2](redesign/02-produc
 | `is:safe`, `is:updating`, `is:gone`, `is:held` / `is:needs-ok`, `is:cant-update` | That derived status |
 | `is:current-only`, `is:full-history` | That history |
 | `is:unstarred` | No current membership |
-| `is:changed`, `is:preserved`, `is:lfs` | Recognised, but always empty until later phases (`core/query/query.go:47`) |
+| `is:changed`, `is:preserved`, `is:lfs` | A folder with the user's own changes; a repo with preserved versions; a tree with Git LFS pointers (`core/index/read.go:205`) |
 | `size:>1gb`, `size:<=500mb` | The shown size (measured or estimated). `size:1gb` means `>=`. Units `b`, `k`/`kb`, `m`/`mb`, `g`/`gb`, `t`/`tb`, binary. |
 | `starred:<2020`, `pushed:>=2026-01`, `starred:2025-05-17` | A year, month or day as a half-open UTC period |
 

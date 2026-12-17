@@ -352,7 +352,7 @@ A crash leaves only staging, which is swept on the next launch (brief lesson 10)
    - Pruning touches only the scratch namespace.
    - The forced refspecs mean moved tags and rewrites are *observed* rather than rejected.
    - The repo's own refspec and prune configuration is never used.
-2. **Promote.** Compare `incoming` with the authoritative refs, whatever fetch's exit code was, and write the changes with `git update-ref --stdin`:
+2. **Promote.** After a fetch that succeeded, compare `incoming` with the authoritative refs and write the changes with `git update-ref --stdin`. (Phase 2 changed this from "whatever fetch's exit code was": a fetch that failed early leaves the scratch namespace stale or empty, which would look like deleted branches. Promoting only after success loses nothing, because the authoritative refs stay where they were and the next update tries again; §11.)
    - fast-forward: update the ref;
    - non-fast-forward: preserve the old tip, then update (`rewritten`);
    - missing upstream: preserve the old tip, then delete (`deletedRef`);
@@ -661,3 +661,25 @@ Each has a decision record.
 | Empty repo | The download succeeds with an empty folder and the note "This repo is empty on GitHub" (K6) | git fixture |
 | Git LFS and submodules | Pointers and gitlinks kept as they are. LFS is stated in the sentence. "Add these 3 submodules to your vault" is offered. | fixture |
 | Hostile repo config or README | Hardening (§3.6), sandboxed README (§5.2) | hostile fixtures, XSS corpus |
+
+## 11. Where phase 2 differs from this design
+
+Phase 2 (the living vault) built §3.2, §3.6 (updates), §3.7 (the runaway guard) and §3.8, plus the tray and notifications from §3.10. These are the places where the code chose differently from the text above, or settled something the text left open. The constants are in `core/domain/tuning.go`.
+
+| Topic | This design | What phase 2 does, and why |
+|---|---|---|
+| Promotion after a failed fetch (§3.6) | Promote whatever fetch's exit code was | Promote only after a fetch that succeeded. A fetch that failed early leaves `incoming` stale or empty, which would read as deleted branches. Nothing is lost: the authoritative refs stay put, and the next update tries again. |
+| How often the reconciler runs (§3.2) | Every minute | Every 30 s (`Recheck`), so a finished retry or a due check doesn't wait a minute. A pass that finds nothing due costs only index reads. |
+| Wake events (§3.2) | Network, drive and wake events | Wake is detected without an OS hook: the wall clock jumps against the monotonic clock. Waking clears an offline pause and runs the hourly star check at once. There's no network-change hook yet: an offline pause is retried on its own schedule. Drive events come with the drive-missing state (phase 3). |
+| The circuit breaker (§3.2, rule 3) | More than 5% of a source's memberships, or more than 50 repos | The same, but only when **at least 5** repos vanish at once (`BreakerMinAbsent`). Without that floor, unstarring one repo from a list of 15 would look suspect, and small lists could never shrink. |
+| Git "not found" (§3.2, G8) | A "not found" or authentication failure on a repo that was public triggers the disappearance check | Every git "not found" or authentication failure schedules the check. Until private repos arrive (later), every repo StarVault keeps was public. |
+| Update now while paused | Not specified | Update now resumes updates first, then updates. Asking for an update is a clear sign the user wants updates. |
+| "Until tomorrow" (spec §1) | Not specified | Until local midnight. |
+| Counting downloads | Not specified | The summary line and the tray say "downloading" only for repos with **no copy yet** (`Counts.ToDownload`). Routine updates make kept repos *Updating* for a moment, and the line shouldn't flicker into a download state every time. |
+| App menu | Not specified | StarVault sets its own menu: the default Wails menu binds ⌘R to Reload, which would swallow Update now. The Repo menu has Update Now (⌘R), Update Everything Now (⇧⌘R), Pause Updates ▸ and Resume Updates. View has Activity (⌘Y). Settings is ⌘,. |
+| Settings (spec §1) | A Settings window with every section | A dialog with only the Behaviour section: keep updating with the window closed, start at login, notifications. The rest arrives with the features it controls (phases 3 and 4). |
+| Context menu (spec §1) | Update now is also in the library's context menu | Not built yet: it arrives with bulk actions (phase 4). |
+| Battery and metered networks (§3.8) | Defer downloads over 100 MB | Not built yet: phase 3, with the rest of "big and safe". |
+| Manual repos and GraphQL (§3.8) | Checked by id in batches | Not built yet: manual repos and the token are phase 4. |
+
+**Development-only overrides** used to test all of this are compiled out of release builds; [configuration.md](../configuration.md) lists them. The important one is `STARVAULT_TIMESCALE`, which makes hours pass in minutes for the self-test and the soak.

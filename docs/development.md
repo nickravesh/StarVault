@@ -1,6 +1,6 @@
 # Development guide
 
-> Verified against commit `d915266` (branch `phase-1-first-minute`) on 2026-12-11, on macOS (darwin/arm64) with Go 1.26.0 and git 2.54.0. Each result says whether it was **Ran**, **Inferred** or **Not verified** (see [README § Evidence](README.md#evidence)). The desktop app itself wasn't launched, and `npm ci`, `npm run check` and `npm run build` weren't run; CI runs them on every push.
+> Verified against commit `1e733d8` (branch `phase-2-living-vault`) on 2026-12-17, on macOS (darwin/arm64) with Go 1.26 and git 2.54.0. Each result says whether it was **Ran**, **Inferred** or **Not verified** (see [README § Evidence](README.md#evidence)). The app was run against the fake GitHub, by hand and through the self-test.
 
 ## Toolchain
 
@@ -30,16 +30,19 @@ Without any variables, a dev run is real:
 
 - it uses your **real data folder** (`~/Library/Application Support/StarVault` on macOS; [configuration.md](configuration.md#environment-variables)), so it opens the last vault you used;
 - it calls the **real GitHub API**, without a token, so 60 requests an hour;
-- it suggests `~/StarVault` as the vault folder (`core/platform/dirs.go:40`) and downloads real repos into whatever folder you pick;
-- it downloads with the git on your `PATH`, and says so on stderr (`core/gitengine/engine.go:325`).
+- it suggests `~/StarVault` as the vault folder (`core/platform/dirs.go:40`) and downloads real repos into whatever folder you pick; set `STARVAULT_VAULT_DIR` to suggest a throwaway folder instead;
+- it downloads with the git on your `PATH`, and says so on stderr (`core/gitengine/engine.go:325`);
+- closing the window doesn't quit once there's a vault: the first time, it asks whether to keep updating in the background. Quit with ⌘Q or Quit StarVault in the tray or app menu;
+- turning on start at login only logs a line, unless `STARVAULT_AUTOSTART=1`;
+- notifications go through the OS. On macOS they need an app bundle with a bundle identifier, so an unbundled dev binary logs a failure instead (see [gotchas.md](gotchas.md#notifications-need-an-app-bundle-on-macos)). To avoid an OS permission prompt while testing, turn notifications off in Settings, or set `"notifications": false` in the throwaway `settings.json`.
 
-The app is single-instance (`main.go:29`). If another StarVault with the same id is already open, a dev run just brings that one forward (**Inferred** from Wails' single-instance option; not tried).
+The app is single-instance (`main.go:34`). If another StarVault with the same id is already open, a dev run just brings that one forward (**Inferred** from Wails' single-instance option; not tried).
 
 To keep a dev run away from your real data, set `STARVAULT_DATA_DIR` to a throwaway folder. This replaces the prototype's trick of overriding `HOME`. To stay off the network as well, use the fake GitHub below.
 
 ## Running against the fake GitHub
 
-`tools/fakegithub` serves a fake GitHub API on `127.0.0.1` and a folder of local bare git repos, so you can watch the whole first run without the network (`tools/fakegithub/main.go:1`). **Ran**: built and started it with `-n 3 -delay 0`; it printed the two variables, and its starred-repos endpoint answered with an ETag, a `Link` header and star entries.
+`tools/fakegithub` serves a fake GitHub API on `127.0.0.1` and a folder of local bare git repos, so you can watch the whole first run, and then the vault living, without the network (`tools/fakegithub/main.go:1`). **Ran**: with the default 60 repos, by hand and under the self-test.
 
 ```bash
 go run ./tools/fakegithub -root /tmp/sv-fixtures
@@ -51,20 +54,41 @@ go run ./tools/fakegithub -root /tmp/sv-fixtures
 | `-n` | 60 | Number of starred repos |
 | `-login` | `maya-dev` | The fake user's login |
 | `-delay` | 400 ms | Delay per API request, so the streaming list is visible |
+| `-churn` | 0 (never) | Change a random repo this often, the way a real star list changes: mostly pushes, sometimes a rewrite, a new or deleted branch, an unstar, a rename or a deletion (`core/testsupport/world.go`) |
+| `-seed` | 1 | Random seed for `-churn` |
 
-It prints two lines to copy, then waits for Ctrl-C (`tools/fakegithub/main.go:75`):
+It prints three lines to copy, then waits for Ctrl-C (`tools/fakegithub/main.go:103`):
 
 ```text
 STARVAULT_GITHUB_API=http://127.0.0.1:<port>
 STARVAULT_GIT_BASE=file:///tmp/sv-fixtures/
+STARVAULT_FAKE_CONTROL=http://127.0.0.1:<port>
 Fake user: maya-dev (60 stars). Ctrl-C to stop.
 ```
 
-In a second terminal, start the app with them and a throwaway data folder:
+In a second terminal, start the app with them, a throwaway data folder and vault folder, and faster schedules:
 
 ```bash
-STARVAULT_DATA_DIR=/tmp/sv-data STARVAULT_GITHUB_API=<printed> STARVAULT_GIT_BASE=<printed> wails3 dev
+STARVAULT_DATA_DIR=/tmp/sv-data STARVAULT_VAULT_DIR=/tmp/sv-vault STARVAULT_TIMESCALE=60 STARVAULT_GITHUB_API=<printed> STARVAULT_GIT_BASE=<printed> wails3 dev
 ```
+
+With `STARVAULT_TIMESCALE=60` an hour passes in a minute: star lists are checked every minute and every repo every 24 minutes, and a deleted repo is confirmed gone a minute after the first 404.
+
+**Changing repos on demand.** The control URL takes `POST /<action>?repo=<owner/name>` (`tools/fakegithub/main.go:123`):
+
+| Action | Extra | What changes upstream |
+|---|---|---|
+| `push` | | A new commit on the default branch, and `pushed_at` |
+| `rewrite` | | A force-push that replaces the last commit |
+| `branch`, `delete-branch` | `name=<branch>` | A new branch, or a deleted one |
+| `unstar`, `star` | | The fake user unstars or stars it again |
+| `rename` | `to=<owner/name>` | A rename; the old clone URL stops working |
+| `delete` | | The repo is deleted (API 404, git not found) |
+| `block` | `reason=dmca` (default) or `tos` | GitHub blocks it (API 451) |
+| `restore` | | Undoes `delete` or `block` |
+| `log` (GET) | | Every change made so far |
+
+For example `curl -X POST "$STARVAULT_FAKE_CONTROL/rewrite?repo=toolsmith/fastjson"`, then watch the repo's detail pane offer **Switch to GitHub's version** within a minute at 60×.
 
 Then type `maya-dev`, choose a throwaway vault folder with **Change…**, and start. The variables reach the app because the run step starts the binary directly from the same environment (**Inferred** from the Taskfiles above).
 
@@ -85,41 +109,56 @@ To see the disk margin pause, add `STARVAULT_DISK_MARGIN` with more than your fr
 wails3 build
 ```
 
-This builds with `-tags production` (`build/darwin/Taskfile.yml:50`, `build/linux/Taskfile.yml:62`, `build/windows/Taskfile.yml:60`) into `bin/starvault` (`build/darwin/Taskfile.yml:51`). The `package` task makes the platform package (`Taskfile.yml:25`). **Not verified** locally; CI runs `wails3 build` on all three platforms (`ci.yml:89`).
+This builds with `-tags production` (`build/darwin/Taskfile.yml:50`, `build/linux/Taskfile.yml:62`, `build/windows/Taskfile.yml:60`) into `bin/starvault` (`build/darwin/Taskfile.yml:51`). The `package` task makes the platform package (`Taskfile.yml:25`). `go build -tags production .` was **Ran** locally; CI runs `wails3 build` on all three platforms.
 
-A release build ignores the development overrides and never uses the git on your `PATH`. Phase 1 doesn't bundle a git yet, so a release build can't open a vault unless `STARVAULT_GIT` names a git binary ([gotchas.md](gotchas.md#release-builds-never-use-the-system-git)).
+A release build ignores the development overrides and never uses the git on your `PATH`. StarVault doesn't bundle a git yet (phase 5), so a release build can't open a vault unless `STARVAULT_GIT` names a git binary ([gotchas.md](gotchas.md#release-builds-never-use-the-system-git)).
 
 ## Verifying a change
 
-| Command | Result on 2026-12-11 | Notes |
+| Command | Result on 2026-12-17 | Notes |
 |---|---|---|
-| `go vet ./core/... ./tools/...` | **Ran**: clean | |
-| `go test ./core/... ./tools/...` | **Ran**: all 8 core packages ok, about 22 s | `gitengine` (9 s) and `vault` (21 s) are the slow ones. They build real git repos in temp folders. |
-| `go test -tags production ./core/gitengine/` | **Ran**: ok | Checks that release builds refuse the system git (`core/gitengine/prod_test.go:11`) |
-| `go test ./...`, `go vet ./...`, `go build .` | **Ran**: fail without a built frontend | `main.go:12:12: pattern all:frontend/dist: no matching files found`. The root package embeds `frontend/dist`, so build the frontend first. `task test` runs `go test ./...` (`Taskfile.yml:40`) and has the same need. |
-| `wails3 task common:generate:bindings` then `cd frontend && npm run check` | **Not run** here (needs `npm ci`) | `svelte-check --fail-on-warnings`, so a warning fails it. CI runs it (`ci.yml:68`, `ci.yml:71`). |
-| `cd frontend && npm run build` | **Not run** here | Writes `frontend/dist/`, which the Go binary embeds. CI runs it (`ci.yml:75`). |
+| `cd frontend && npm ci && npm run check` | **Ran**: 0 errors, 0 warnings | `svelte-check --fail-on-warnings`, so a warning fails it. Needs the bindings first (below). |
+| `cd frontend && npm run build` | **Ran**: ok | Writes `frontend/dist/`, which the Go binary embeds. `go build`, `go vet` and `go test` of the root package fail without it: `pattern all:frontend/dist: no matching files found`. |
+| `go vet ./...` | **Ran**: clean | `GOOS=windows go vet .` too. `GOOS=linux` needs cgo, so Linux is checked in CI. |
+| `go test ./...` | **Ran**: all packages ok | `vault` (about 60 s) and `gitengine` (about 25 s) are the slow ones: they build real git repos in temp folders. |
+| `go test -race ./core/vault/ ./core/index/` | **Ran**: ok, `vault` about 70 s per run | Give it `-timeout 20m`. One earlier run timed out at Go's default 10 minutes and didn't repeat in five more runs, so if it happens again, look at the goroutine dump it prints. |
+| `go test -tags production ./core/gitengine/` | **Ran**: ok | Checks that release builds refuse the system git (`core/gitengine/prod_test.go`) |
+| `go run ./tools/soak -for 10m` | **Ran**: pass, 857 upstream changes, 60 preserved versions | Below |
 
-`wails3 generate bindings -clean=true -ts` (**Ran**) reported 1 service, 16 methods, 6 enums, 20 models and 2 events. The bindings go to `frontend/bindings/`, which is gitignored (`.gitignore:47`), so regenerate them after changing anything bound; don't commit them. They must be classes, not interfaces ([gotchas.md](gotchas.md#bindings-are-classes-not-interfaces)).
+`wails3 generate bindings -clean=true -ts` (**Ran**) reported 1 service, 28 methods, 27 models and 4 events. The bindings go to `frontend/bindings/`, which is gitignored (`.gitignore:47`), so regenerate them after changing anything bound; don't commit them. They must be classes, not interfaces ([gotchas.md](gotchas.md#bindings-are-classes-not-interfaces)).
 
-CI runs on macOS, Windows and Ubuntu (`ci.yml:26`) in this order: install the Wails CLI, `npm ci`, generate bindings, `npm run check`, `npm run build`, `go vet ./...`, `go test ./...`, the production test, `wails3 build` (`ci.yml:61` to `ci.yml:89`). Then it opens real windows (under Xvfb on Ubuntu) for two more runs:
+CI runs on macOS, Windows and Ubuntu in this order: install the Wails CLI, `npm ci`, generate bindings, `npm run check`, `npm run build`, `go vet ./...`, `go test ./...`, the production test, `wails3 build` (`.github/workflows/ci.yml`). Then it opens real windows (under Xvfb on Ubuntu) for two more runs, and Ubuntu runs the soak:
 
-- **The Wails checklist** (`tools/wailscheck`, `ci.yml:93`): ADR-002's integration checks without anyone at the keyboard. It covers the page and bindings, single instance, hide on close, the tray, notifications, launch at login, a sandboxed frame, a drop handler, and a 10,000-row list and Find on the real index. It exits 1 if a required check fails. Run it here with `go run ./tools/wailscheck -out /tmp/wc.json`; outside CI it doesn't toggle launch at login or send a notification.
-- **The first minute, end to end** (`selftest_dev.go`, `ci.yml:106`): a development build of the app with `STARVAULT_SELFTEST` set ([configuration.md](configuration.md#development-only-overrides)). In the real window it types the username, presses Start, waits for the first Safe repo and presses Return, against the fake GitHub. It fails if Start → first Safe takes over 15 s or Start → opened over 20 s (`selftest_dev.go:48`). This is the machine's part of experiment E1.
+- **The Wails checklist** (`tools/wailscheck`): ADR-002's integration checks without anyone at the keyboard. It covers the page and bindings, single instance, hide on close, the tray, notifications, launch at login, a sandboxed frame, a drop handler, and a 10,000-row list and Find on the real index. It exits 1 if a required check fails. Run it here with `go run ./tools/wailscheck -out /tmp/wc.json`; outside CI it doesn't toggle launch at login or send a notification.
+- **The first minute and the living vault, end to end** (`selftest_dev.go`, `selftest_living_dev.go`): a development build of the app with `STARVAULT_SELFTEST`, `STARVAULT_FAKE_CONTROL` and `STARVAULT_TIMESCALE=60` set ([configuration.md](configuration.md#development-only-overrides)), against the fake GitHub.
+  1. **The first minute** (the machine's part of experiment E1): in the real window it types the username, presses Start, waits for the first Safe repo and presses Return. It fails if Start → first Safe takes over 15 s or Start → opened over 20 s.
+  2. **The living vault**, once everything is downloaded: through the control URL it pushes to `spf13/cobra`, rewrites `toolsmith/fastjson`, creates and then deletes a branch on `orbit/engine`, unstars `fernlab/viper` and deletes `acme-labs/lipgloss`. It checks that the push is downloaded, the rewrite and the deleted branch are preserved **on disk** (`git for-each-ref refs/starvault/preserved/`), the unstarred repo is kept, the deleted repo is Gone and preserved, and a Gone notification was composed with the name in the body only. Then, in the window, it clicks the summary line to open Activity, waits for its lines, follows the rewrite's line to the repo and presses **Switch to GitHub's version**, and checks the folder moved.
 
-Every step runs through `tools/cirun`, which turns a failure into an annotation, one per failing test (`tools/cirun/main.go`). **Job logs need a signed-in GitHub user, even on a public repo; annotations don't.** Read a run's results without signing in through `https://api.github.com/repos/<owner>/<repo>/actions/runs/<run>/jobs` and then `…/check-runs/<job id>/annotations`. Both runs above also post their summary as a notice there.
+  Locally (**Ran**, macOS): everything passes, with the changes noticed about 66 s after they were made. To run it yourself, start `tools/fakegithub` and then:
+
+  ```bash
+  export $(grep '^STARVAULT_' fake.log | xargs)
+  STARVAULT_DATA_DIR=/tmp/st-data STARVAULT_DISK_MARGIN=1GB STARVAULT_TIMESCALE=60 STARVAULT_SELFTEST=/tmp/selftest.json STARVAULT_SELFTEST_VAULT=/tmp/st-vault bin/starvault-dev
+  ```
+
+  where `fake.log` is the fake GitHub's output and `bin/starvault-dev` a development build (`go build -o bin/starvault-dev .` after `npm run build`). It writes `/tmp/selftest.md` and exits 1 on failure. On macOS a bare binary can't show notifications; the self-test records them instead of sending.
+- **The soak** (`tools/soak`, Ubuntu only): ten minutes of a fake GitHub that keeps changing, at 60×, so ten hours of schedules. It runs the core in-process (no window) and checks three promises over time: **no lost refs** (every commit ever seen in a repo's `refs/starvault/` is still reachable from them), **no stuck repos** (after the churn stops and deleted repos are restored, every repo catches up with GitHub with no problem) and **no runaway growth**. It stands in for the week of dogfooding until the live run in phase 5. Flags: `-for`, `-n` (40 repos), `-timescale` (60), `-churn` (700 ms), `-seed` (random; printed, so a failure can be replayed), `-dir` (kept on failure, with the upstream changes in `changes.log`), `-summary`.
+
+Every step runs through `tools/cirun`, which turns a failure into an annotation, one per failing test (`tools/cirun/main.go`). **Job logs need a signed-in GitHub user, even on a public repo; annotations don't.** Read a run's results without signing in through `https://api.github.com/repos/<owner>/<repo>/actions/runs/<run>/jobs` and then `…/check-runs/<job id>/annotations`. The self-test and the soak also post their summary as a notice there.
 
 ## What the tests cover
 
 | Package | Main tests |
 |---|---|
-| `core/vault` | The phase 1 scenarios against the fake GitHub and fixture repos: `TestFirstMinute` (`core/vault/vault_test.go:123`), `TestSmallestFirst` (`:221`), `TestQuitMidDownloadAndResume` (`:245`), `TestDiskMarginPausesAndResumes` (`:294`), `TestRateLimitedListingKeepsDownloading` (`:318`), `TestCreateVaultValidation` (`:336`), `TestReopenExistingVaultFolder` (`:354`), `TestFolderNames` (`:401`) |
-| `core/index` | Migrations, the SQL status mirror against every combination (`TestStatusSQLMatchesDerive`, `core/index/index_test.go:104`), Find, sorting and paging, the download lifecycle, readers seeing writes |
-| `core/gitengine` | Full and current-only clones, empty repos, no room, fsck failures, missing repos, cancelling, the hardening flags and the environment allowlist (`core/gitengine/engine_test.go`) |
-| `core/github` | Profile lookup, star paging and ETags, rate limits (`core/github/github_test.go:125`), offline (`:165`) |
+| `core/vault` | Scenarios against the fake GitHub and fixture repos. The first minute: `TestFirstMinute`, `TestSmallestFirst`, `TestQuitMidDownloadAndResume`, `TestDiskMarginPausesAndResumes`, `TestRateLimitedListingKeepsDownloading`, `TestCreateVaultValidation`, `TestReopenExistingVaultFolder`, `TestFolderNames` (`core/vault/vault_test.go`). The living vault: new stars and pushes within the hour, the daily check, rewrites, unstarring, gone and blocked repos, suspect listings, git not found, renames, the runaway guard, round-robin listings, paused while quit, notifications, pause, Switch to GitHub's version, Move folder and settings (`core/vault/living_test.go`) |
+| `core/index` | Migrations (including from a phase 1 index), the SQL status mirror against every combination (`TestStatusSQLMatchesDerive`), Find, sorting and paging, the work queues, the disappearance rules, gone and back, Activity collapsing and paging, star pages (`core/index/index_test.go`, `living_test.go`) |
+| `core/gitengine` | Clones; updates with every kind of upstream change, the working-folder contract, a kill at every promotion step, a killed fetch, hostile config, legacy commits; the hardening flags and the environment allowlist. Each test that confirms a git assumption names it (K1–K10, [assumptions.md](redesign/assumptions.md#3-gits-behaviour-experiment-e5)). |
+| `core/github` | Profile lookup, star paging and ETags, the by-id lookup, rate limits, offline |
+| `core/testsupport` | The fake GitHub, the fixtures' changes, and `World` |
 | `core/diskguard`, `core/domain`, `core/query`, `core/platform` | Margin maths, status rules, Find parsing, the data folder and openers |
+| `package main` | The tray's line and icons (`shell_test.go`). The rest of the shell and the Svelte window are covered by `npm run check` and the self-test in CI. |
 
-There are no tests for the shell (`main.go`, `vaultservice.go`) or the Svelte window; `npm run check` is the only check the window gets. `.gitignore` covers `coverage.*` (`.gitignore:21`), so `go test -coverprofile=coverage.out ./core/...` leaves nothing to commit.
+`.gitignore` covers `coverage.*` (`.gitignore:21`), so `go test -coverprofile=coverage.out ./core/...` leaves nothing to commit.
 
 ## Inspecting state
 
@@ -133,5 +172,5 @@ sqlite3 -readonly /tmp/sv-data/vaults/*/index.db "SELECT full_name, history, hol
 
 ## Resetting
 
-- Back to the welcome screen: quit and delete `<data>/settings.json`. **Inferred** from `core/vault/create.go:245`.
+- Back to the welcome screen and the first-close sheet: quit and delete `<data>/settings.json`. **Inferred** from `core/vault/create.go:279`.
 - A clean slate: quit and delete the whole throwaway data folder and vault folder. Don't do this to your real data folder unless you mean it; the repos in a vault are ordinary git folders and nothing else holds a copy.

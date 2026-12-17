@@ -1,6 +1,6 @@
 # Gotchas
 
-> Verified against commit `d915266` (branch `phase-1-first-minute`) on 2026-12-11. **Ran**, **Inferred** and **Not verified** are explained in [README § Evidence](README.md#evidence). The latent issues at the end are for a later change.
+> Verified against commit `1e733d8` (branch `phase-2-living-vault`) on 2026-12-17. **Ran**, **Inferred** and **Not verified** are explained in [README § Evidence](README.md#evidence). The latent issues at the end are for a later change.
 
 ## Bindings are classes, not interfaces
 
@@ -36,12 +36,13 @@ The files that differ:
 
 | Development (`//go:build !production`) | Release (`//go:build production`) |
 |---|---|
-| `overrides_dev.go`: reads `STARVAULT_GITHUB_API`, `STARVAULT_GIT_BASE`, `STARVAULT_DISK_MARGIN` | `overrides_prod.go`: returns nothing (`overrides_prod.go:16`) |
+| `overrides_dev.go`: reads `STARVAULT_GITHUB_API`, `STARVAULT_GIT_BASE`, `STARVAULT_DISK_MARGIN`, `STARVAULT_TIMESCALE`, `STARVAULT_VAULT_DIR`; start at login only logs unless `STARVAULT_AUTOSTART=1` | `overrides_prod.go`: returns nothing, and start at login uses Wails' `AutostartManager` |
+| `selftest_dev.go`, `selftest_living_dev.go`: the self-test | `selftest_prod.go`: no self-test |
 | `core/gitengine/dev.go`: `allowSystemGit = true`, `UseDevBase` (which also allows `file://`) | `core/gitengine/prod.go`: `allowSystemGit = false` |
 
 Two consequences:
 
-- `go vet ./...` and `go test ./...` only compile the development files. A mistake in a `production` file shows up in the production test and in `wails3 build`, which CI runs (`.github/workflows/ci.yml:86`, `ci.yml:89`).
+- `go vet ./...` and `go test ./...` only compile the development files. A mistake in a `production` file shows up in the production test and in `wails3 build`, which CI runs (`.github/workflows/ci.yml`).
 - A release build can't be pointed at another GitHub or at local fixtures, on purpose. Anything that lets it be is a security bug.
 
 ## Release builds never use the system git
@@ -55,7 +56,7 @@ Two consequences:
 
 This is deliberate: StarVault's safety depends on a git version and setup it controls ([ADR-003](redesign/decisions/ADR-003-git-engine.md)), and `TestReleaseBuildRefusesSystemGit` checks it (`core/gitengine/prod_test.go:11`).
 
-Phase 1 bundles no git; packaging with a bundled git is phase 5 ([roadmap](redesign/04-roadmap.md#2-roadmap)). So a release build from this branch **can't create or open a vault** unless `STARVAULT_GIT` is set. Creating one writes `vault.json` and `settings.json` and then fails in `start` with *StarVault couldn't start its git.* (`core/vault/create.go:200`, `:232`, `:346`), and every later launch shows that problem for the last vault (**Inferred** from the code; not run). To try a release build anyway:
+No git is bundled yet; packaging with a bundled git is phase 5 ([roadmap](redesign/04-roadmap.md#2-roadmap)). So a release build from this branch **can't create or open a vault** unless `STARVAULT_GIT` is set. Creating one writes `vault.json` and `settings.json` and then fails in `start` with *StarVault couldn't start its git.* (`core/vault/create.go:398`), and every later launch shows that problem for the last vault (**Inferred** from the code; not run). To try a release build anyway:
 
 ```bash
 STARVAULT_GIT="$(command -v git)" ./bin/starvault
@@ -63,9 +64,9 @@ STARVAULT_GIT="$(command -v git)" ./bin/starvault
 
 (**Not verified**.)
 
-## What phase 1 leaves out
+## What isn't built yet
 
-Phase 1 is the "first minute" ([roadmap](redesign/04-roadmap.md#2-roadmap)): welcome, a streaming star list, smallest-first downloads, derived status, Open and Show in Finder, the summary line. It has **no background work and no updates**: once a repo is downloaded, StarVault doesn't fetch it again.
+Phases 1 and 2 are built ([roadmap](redesign/04-roadmap.md#2-roadmap)): the first minute (welcome, a streaming star list, smallest-first downloads, derived status, Open and Show in Finder, the summary line) and the living vault (hourly star checks, updates with fetch, promote and preserve, the working-folder contract, the disappearance rules and Gone from GitHub, the runaway guard, Activity, notifications, the tray, the first-close sheet, start at login, Pause, and adaptive concurrency).
 
 Pulled forward from phase 3 and present in the code:
 
@@ -73,42 +74,55 @@ Pulled forward from phase 3 and present in the code:
 - the disk guard with reservations and the tree-size check ([key-flows.md](key-flows.md#5-disk-margin-pause));
 - sidecars, opening an existing vault folder and adopting copies already in it ([key-flows.md](key-flows.md#4-adopting-existing-copies)).
 
-Not in phase 1:
+Not built yet:
 
 | Phase | Missing |
 |---|---|
-| 2. Living vault | Updates (fetch, promote, preserve), hourly star checks, disappearance rules and the Gone status, the runaway guard, the Activity view, notifications, the tray, the first-close sheet, start at login, adaptive download concurrency |
-| 3. Big and safe | The space limit, the Removed area and Restore, vault snapshots, Move vault, the vault lock, verification, the prototype importer |
-| 4. Breadth | More than one profile in the UI, Add repos, a GitHub token and the keychain, bulk actions, README preview, Settings, the CLI |
-| 5. For other people | Packaging with a bundled git, signing, auto-update |
+| 3. Big and safe | Allowing a held repo (so a size or runaway hold never ends yet), the space limit, the Removed area and Restore, vault snapshots, Move vault, the vault lock, the drive-missing state, verification and weekly repack, deferring downloads on battery or metered networks, the prototype importer |
+| 4. Breadth | More than one profile in the UI, Add repos, a GitHub token and the keychain, bulk actions and the context menu, README preview, opening preserved versions, the rest of Settings, the CLI |
+| 5. For other people | The live run against real GitHub and the dogfood week, packaging with a bundled git, signing, auto-update |
 | Later | Git LFS content, wikis, release assets, private repos, star lists as a source |
 
-Some of this already has a place in the schema or the types but is never set or read in phase 1 (**Ran**: searched the code):
+Some of this already has a place in the schema or the types but is never set or read yet (**Ran**: searched the code):
 
-- `repos.allowed`, the upstream states `gone` and `blocked`, `repos.removed_at`, `memberships.left_at`;
-- the holds `spaceLimit` and `runaway`, and the source kind for added repos;
-- `TokenOfferStars` (`core/domain/tuning.go:46`) and `platform.OpenTerminal` (`core/platform/openers.go:136`);
-- the stored page ETags (kept "for the hourly checks of phase 2", `core/vault/listing.go:30`), the thresholds in `vault.json`, the sidecar's `starredBy`, and the activity log, which is written but never shown;
-- `repos.pushed_at_seen` is written but not read.
+- `repos.allowed`, `repos.removed_at`, the hold `spaceLimit`, and the source kind for added repos;
+- `preserved_versions.opened_path`, the folder state `updatesOff` (nothing turns updates off for a folder yet);
+- `TokenOfferStars` (`core/domain/tuning.go:86`) and `platform.OpenTerminal`;
+- the thresholds in `vault.json` and the sidecar's `starredBy`.
 
 ## Other traps
 
 - **`go test ./...` fails on a fresh checkout.** The root package embeds `frontend/dist` (`main.go:12`), which only exists after `npm run build`. Test the core with `go test ./core/... ./tools/...` ([development.md](development.md#verifying-a-change)).
+- **`go test -race ./core/vault/` needs a longer timeout.** About 70 s per run, so it's near Go's 10-minute default with `-count` above 1, or on a slow machine. Pass `-timeout 20m`.
 - **The size thresholds apply once.** A repo's history is decided when it's first seen and never reclassified (`core/index/write.go:114`). Changing `FullHistoryMaxKB` affects new repos only.
 - **Sizes are shown in decimal units, the limits are binary.** `humanBytes` and the window's `bytes()` divide by 1,000 (`core/vault/queries.go:165`, `frontend/src/lib/format.ts:14`), while the constants are GiB. So the 1 GiB full-history limit reads as "1.1 GB", the 10 GiB margin floor as "11 GB" and the 50 GiB cap as "54 GB".
 - **The status SQL has exactly one `?`.** `statusSQL` is pasted into queries by text replacement (`core/index/status.go:13`, `core/index/read.go:86`). Change it and `DeriveStatus` together; `TestStatusSQLMatchesDerive` compares them on all 480 combinations (`core/index/index_test.go:104`).
-- **Forgetting the revision.** The window refetches only when `vault:change` brings a new revision. A write that changes what the user sees must go through `db.write` and return `changed = true`, which bumps the revision in the same transaction (`core/index/db.go:148`; [data-model.md](data-model.md#meta-0001_initsql4)). Otherwise the screen goes stale.
-- **A bad `STARVAULT_DISK_MARGIN` stops the app** with `log.Fatalf` before the window opens (`overrides_dev.go:28`).
-- **Dev and release share a single-instance id** (`com.starvault.app`, `main.go:32`), so a dev run while another StarVault is open brings that one forward instead of starting (**Inferred**).
-- **Closing the window quits the app.** That's set explicitly for macOS (`main.go:25`); on Windows and Linux it relies on Wails' default (**Not verified**). There's no tray yet.
+- **Forgetting the revision.** The window refetches only when `vault:change` brings a new revision. A write that changes what the user sees must go through `db.write` and return `changed = true`, which bumps the revision in the same transaction (`core/index/db.go:149`; [data-model.md](data-model.md#meta-0001_initsql4)). Otherwise the screen goes stale. Activity counts as visible: `AddActivity` bumps it.
+- **"Updating" doesn't mean "downloading".** A routine update makes a kept repo Updating for a moment. Anything that says "downloading" (the summary line, the tray) must use `Counts.toDownload`, repos with no copy yet, or it flickers every time a check runs.
+- **Promotion only after a fetch that succeeded.** A fetch that fails early leaves `refs/starvault/incoming/` stale or empty; promoting from it would read as deleted branches. Don't "simplify" `Update` to promote regardless ([system design §11](redesign/03-system-design.md#11-where-phase-2-differs-from-this-design)).
+- **Preserve before marking gone.** `probe` writes the `repoGone` preserved refs before the index says Gone, so a crash in between can't leave a gone repo without them (`core/vault/probes.go:53`). Keep that order.
+- **A bad `STARVAULT_DISK_MARGIN` or `STARVAULT_TIMESCALE` stops the app** with `log.Fatalf` before the window opens (`overrides_dev.go:35`, `:42`).
+- **`STARVAULT_TIMESCALE` doesn't scale retry backoff**, so a failing repo still waits a real minute, then five, and so on. It also doesn't scale the API's rate-limit reset.
+- **Dev and release share a single-instance id** (`com.starvault.app`, `main.go:35`), so a dev run while another StarVault is open brings that one forward instead of starting (**Inferred**).
+- **Closing the window doesn't quit** once there's a vault: the first time it asks, then it hides (or minimises on Linux without a tray host). Quit with ⌘Q or Quit StarVault. Wails closes every window while shutting down, which fires the close hook again, so the shell sets a "quitting" flag in `OnShutdown` first (`shell.go:71`). Keep that, or quitting from the tray turns into hiding.
+- **The default Wails app menu binds ⌘R to Reload**, which would reload the page instead of Update now. StarVault sets its own menu (`menu.go:23`); a menu change that drops it brings Reload back.
+- **Windows and Linux windows show no menu bar** (Wails only shows the app menu there with `UseApplicationMenu`). The window handles ⌘/Ctrl+R, ⇧R, Y and , itself, so the shortcuts work everywhere.
+
+## Notifications need an app bundle on macOS
+
+macOS sends notifications only for an app with a bundle identifier. A bare binary (`go build`, `wails3 dev`'s binary) can't: the service fails to start, and StarVault logs it and carries on (`shell.go:287`). To see real notifications on macOS, run the app from a `.app` bundle. The first notification asks the OS for permission, which shows a system prompt; development runs can turn notifications off in Settings, or with `"notifications": false` in a throwaway `settings.json`, to avoid it. The self-test records notifications instead of sending them.
+
+## Changing the fake GitHub from a test
+
+`FakeGitHub.Change(fn)` runs `fn` with the fake's lock held. **Calling another `FakeGitHub` method inside `fn` deadlocks** (they take the same lock): look the repo up with `Repo(id)` first, then change it inside `fn`. `World` (`core/testsupport/world.go`) changes the API and the git fixtures together and gets this right; prefer it.
 
 ## Latent issues
 
-Found while writing these docs. None is fixed.
+Phase 2 fixed three of the four found while writing the phase 1 docs: the extra API request on first run (`TestFirstMinute` now allows none), adoption waiting for a disk reservation (it now comes first), and the failed-attempt count kept in memory (now `repos.attempts`). What's left:
 
 | Issue | Where | Effect |
 |---|---|---|
-| `CreateVault` always asks for one page past the pages the welcome screen read | `core/vault/create.go:236` | One extra API request on every first run; `TestFirstMinute` allows it (`core/vault/vault_test.go:157`) |
-| A release build has no git | see above | It can't open a vault without `STARVAULT_GIT` (**Inferred**) |
-| Adopting a copy waits for a disk reservation first | `core/vault/scheduler.go:72`, `:146` | On a nearly full disk, a copy that's already there isn't recognised until space frees up (**Inferred**) |
-| The failed-attempt count is kept in memory | `core/vault/create.go:359` | After a relaunch, backoff starts again at 1 minute (**Inferred**) |
+| A release build has no git | [above](#release-builds-never-use-the-system-git) | It can't open a vault without `STARVAULT_GIT` until phase 5 bundles one (**Inferred**) |
+| A size or runaway hold never ends | `repos.allowed` is never written | A repo over 8 GB, or one held for rewriting too much, stays Needs your OK until phase 3 adds **Allow** |
+| No network-change hook | `core/vault/reconcile.go` | After an offline spell, work resumes on the next 30 s pass (or at once after sleep), not the moment the network returns |
+| One race-detector run timed out once | `go test -race ./core/vault/` | Didn't repeat in five more runs; the goroutine dump wasn't kept. If it happens again, keep the output. |

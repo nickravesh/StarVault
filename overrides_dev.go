@@ -8,8 +8,12 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
 
 	"starvault/core/diskguard"
+	"starvault/core/domain"
 	"starvault/core/gitengine"
 	"starvault/core/vault"
 )
@@ -21,6 +25,9 @@ type devOverrides struct {
 	githubAPI  string
 	gitBase    string
 	diskMargin int64
+	// timescale speeds up the hourly and daily schedules (60 makes an hour
+	// a minute), so they can be watched in a development run.
+	timescale float64
 }
 
 func overrides() devOverrides {
@@ -32,11 +39,53 @@ func overrides() devOverrides {
 		}
 		o.diskMargin = n
 	}
-	if o.githubAPI != "" || o.gitBase != "" || o.diskMargin > 0 {
-		log.Printf("development overrides: GitHub API %q, git base %q, disk margin %d bytes", o.githubAPI, o.gitBase, o.diskMargin)
+	if ts := os.Getenv("STARVAULT_TIMESCALE"); ts != "" {
+		f, err := strconv.ParseFloat(ts, 64)
+		if err != nil || f < 1 {
+			log.Fatalf("STARVAULT_TIMESCALE: want a number of at least 1, got %q", ts)
+		}
+		o.timescale = f
+	}
+	if o.githubAPI != "" || o.gitBase != "" || o.diskMargin > 0 || o.timescale > 1 {
+		log.Printf("development overrides: GitHub API %q, git base %q, disk margin %d bytes, timescale %g",
+			o.githubAPI, o.gitBase, o.diskMargin, o.timescale)
 	}
 	return o
 }
+
+// apply shortens the vault's schedules by the timescale.
+func (o devOverrides) apply(c *vault.Config) {
+	if o.timescale <= 1 {
+		return
+	}
+	scale := func(d time.Duration) time.Duration { return time.Duration(float64(d) / o.timescale) }
+	c.ListEvery = scale(domain.ListEvery)
+	c.CheckEvery = scale(domain.CheckEvery)
+	c.CheckJitter = scale(domain.CheckJitter)
+	c.ConfirmAfter = scale(domain.GoneConfirmAfter)
+	c.ProbeEvery = scale(domain.GoneProbeEvery)
+	c.AIMDStep = scale(domain.AIMDStep)
+	c.Recheck = max(scale(30*time.Second), 200*time.Millisecond)
+}
+
+// newAutostart doesn't register development builds to start at login
+// unless STARVAULT_AUTOSTART=1, so a test run never adds a login item for
+// a binary that will be rebuilt or deleted.
+func newAutostart(app *application.App) autostarter {
+	if os.Getenv("STARVAULT_AUTOSTART") == "1" {
+		return app.Autostart
+	}
+	return devAutostart{}
+}
+
+type devAutostart struct{}
+
+func (devAutostart) Enable() error {
+	log.Printf("development build: start at login not registered (set STARVAULT_AUTOSTART=1 to register)")
+	return nil
+}
+
+func (devAutostart) Disable() error { return nil }
 
 func newDisk(vaultPath string, o devOverrides) vault.Disk {
 	g := diskguard.New(vaultPath)

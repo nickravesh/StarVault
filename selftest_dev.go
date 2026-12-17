@@ -39,6 +39,7 @@ type selfTest struct {
 	marks    map[string]int64 // step → ms since launch
 	opened   string
 	errors   []string
+	notified []string
 	finished bool
 }
 
@@ -142,6 +143,25 @@ func (t *selfTest) opener(o vault.Opener) vault.Opener {
 		return o
 	}
 	return testOpener{t: t, Opener: o}
+}
+
+// notifier records notifications instead of showing them, so the
+// self-test never asks the OS for permission.
+func (t *selfTest) notifier(n vault.Notifier) vault.Notifier {
+	if t == nil {
+		return n
+	}
+	return testNotifier{t: t}
+}
+
+type testNotifier struct{ t *selfTest }
+
+func (n testNotifier) Notify(title, body string) error {
+	n.t.mu.Lock()
+	n.t.notified = append(n.t.notified, title+": "+body)
+	n.t.mu.Unlock()
+	log.Printf("self-test: notification %q", title)
+	return nil
 }
 
 type testOpener struct {

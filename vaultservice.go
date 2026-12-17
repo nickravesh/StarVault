@@ -35,9 +35,10 @@ func init() {
 // each method forwards to core/vault and turns a *domain.Problem into the
 // error the frontend receives as the rejection's cause.
 type VaultService struct {
-	app  *application.App
-	svc  *vault.Service
-	test *selfTest // the development self-test; nil otherwise
+	app   *application.App
+	svc   *vault.Service
+	shell *shell
+	test  *selfTest // the development self-test; nil otherwise
 }
 
 // ServiceStartup creates the core service and forwards its events.
@@ -51,14 +52,20 @@ func (s *VaultService) ServiceStartup(ctx context.Context, _ application.Service
 	}
 	ov := overrides()
 	gh := github.New(github.Options{BaseURL: ov.githubAPI, UserAgent: "StarVault/" + version})
-	s.svc = vault.New(vault.Config{
-		DataDir: dataDir,
-		GitHub:  gh,
-		NewGit:  func(vaultPath string) (vault.Git, error) { return newGit(dataDir, vaultPath, ov) },
-		NewDisk: func(vaultPath string) vault.Disk { return newDisk(vaultPath, ov) },
-		Opener:  s.test.opener(systemOpener{}),
-	})
+	cfg := vault.Config{
+		DataDir:  dataDir,
+		GitHub:   gh,
+		NewGit:   func(vaultPath string) (vault.Git, error) { return newGit(dataDir, vaultPath, ov) },
+		NewDisk:  func(vaultPath string) vault.Disk { return newDisk(vaultPath, ov) },
+		Opener:   s.test.opener(systemOpener{}),
+		Notifier: s.test.notifier(&osNotifier{}),
+	}
+	ov.apply(&cfg)
+	s.svc = vault.New(cfg)
 	s.test.watch(s.svc)
+	if s.shell != nil {
+		s.shell.watch(s.svc)
+	}
 	s.svc.Subscribe(func(e vault.Event) {
 		switch {
 		case e.Change != nil:
@@ -253,10 +260,54 @@ func (s *VaultService) Settings() vault.Settings {
 	return s.svc.Settings()
 }
 
-// UpdateSettings changes the Behaviour settings.
+// UpdateSettings changes the Behaviour settings. Start at login is
+// registered with the OS here.
 func (s *VaultService) UpdateSettings(patch vault.SettingsPatch) (vault.Settings, error) {
 	st, prob := s.svc.UpdateSettings(patch)
+	if prob == nil && patch.StartAtLogin != nil && s.shell != nil {
+		s.shell.applyAutostart(st.StartAtLogin)
+	}
 	return st, fail(prob)
+}
+
+// AnswerFirstClose records the first-close sheet's answer (spec §3.1):
+// keep updating in the background (the window hides) or quit when the
+// window closes (StarVault quits now).
+func (s *VaultService) AnswerFirstClose(keepRunning, startAtLogin bool) error {
+	if _, err := s.UpdateSettings(vault.SettingsPatch{KeepRunning: &keepRunning, StartAtLogin: &startAtLogin}); err != nil {
+		return err
+	}
+	if s.shell == nil {
+		return nil
+	}
+	if keepRunning {
+		s.shell.hide()
+	} else {
+		go s.shell.quit()
+	}
+	return nil
+}
+
+// Shell says what the shell can do on this computer.
+func (s *VaultService) Shell() ShellInfo {
+	if s.shell == nil {
+		return ShellInfo{HasTray: true}
+	}
+	return ShellInfo{HasTray: s.shell.hasTray}
+}
+
+// HideWindow closes the window the way its close button does.
+func (s *VaultService) HideWindow() {
+	if s.shell != nil {
+		s.shell.closeRequested()
+	}
+}
+
+// Quit quits StarVault (the File menu and the tray's Quit StarVault).
+func (s *VaultService) Quit() {
+	if s.shell != nil {
+		go s.shell.quit()
+	}
 }
 
 // ReportError writes an error from the window to StarVault's log, so a

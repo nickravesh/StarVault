@@ -19,3 +19,6 @@ func (*selfTest) windowError(string)                 {}
 func (*selfTest) folder() string                     { return "" }
 func (*selfTest) opener(o vault.Opener) vault.Opener { return o }
 func (*selfTest) watch(*vault.Service)               {}
+func (*selfTest) notifier(n vault.Notifier) vault.Notifier {
+	return n
+}

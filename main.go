@@ -22,10 +22,13 @@ func main() {
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(assets),
 		},
-		// Closing the window quits in phase 1; the tray arrives in phase 2.
+		// Closing the window hides it: StarVault keeps working from the
+		// tray (shell.go), and quits only from the tray or as the user chose.
 		Mac: application.MacOptions{
-			ApplicationShouldTerminateAfterLastWindowClosed: true,
+			ApplicationShouldTerminateAfterLastWindowClosed: false,
 		},
+		Windows: application.WindowsOptions{DisableQuitOnLastWindowClosed: true},
+		Linux:   application.LinuxOptions{DisableQuitOnLastWindowClosed: true},
 		// A second launch shows the running window instead of a second app
 		// working on the same vault.
 		SingleInstance: &application.SingleInstanceOptions{
@@ -48,6 +51,7 @@ func main() {
 		MinHeight: 480,
 		URL:       "/",
 	})
+	newShell(app, win, vs, newAutostart(app))
 	startSelfTest(app, win, vs)
 
 	if err := app.Run(); err != nil {

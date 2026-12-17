@@ -3,6 +3,8 @@
 package main
 
 import (
+	"github.com/wailsapp/wails/v3/pkg/application"
+
 	"starvault/core/diskguard"
 	"starvault/core/gitengine"
 	"starvault/core/vault"
@@ -14,6 +16,10 @@ type devOverrides struct {
 }
 
 func overrides() devOverrides { return devOverrides{} }
+
+func (devOverrides) apply(*vault.Config) {}
+
+func newAutostart(app *application.App) autostarter { return app.Autostart }
 
 func newDisk(vaultPath string, _ devOverrides) vault.Disk { return diskguard.New(vaultPath) }
 

@@ -22,8 +22,9 @@ export const UNSTARRED = { glyph: "☆", word: "No longer starred", filter: "is:
 export const CURRENT_ONLY =
   "Current version only: you have today's files. Earlier versions, and protection if GitHub's history is rewritten, need full history.";
 
-/** sentence is the detail pane's one-sentence explanation of a repo. */
-export function sentence(r: RepoView, p: Progress | undefined, now: number): string {
+/** sentence is the detail pane's one-sentence explanation of a repo. free
+ * is the vault disk's free space, for a held repo's figures. */
+export function sentence(r: RepoView, p: Progress | undefined, now: number, free = 0): string {
   switch (r.status) {
     case Status.StatusSafe:
       if (r.downloading && r.operation === "update") return `Checking for updates. Last updated ${relTime(r.updatedAt, now)}.`;
@@ -32,6 +33,10 @@ export function sentence(r: RepoView, p: Progress | undefined, now: number): str
     case Status.StatusUpdating:
       if (r.downloading) {
         const pct = p && p.percent > 0 ? `, ${Math.round(p.percent)}%` : "";
+        if (r.allowed) {
+          const how = r.allowed === History.HistoryCurrent ? "the current version only" : "full history";
+          return `Downloading ${how}${pct}. Cancelling discards what's downloaded so far.`;
+        }
         return `Downloading for the first time${pct}.`;
       }
       if (r.problemSentence) return `${r.problemSentence} StarVault tries again ${when(r.nextAttemptAt, now)}.`;
@@ -41,9 +46,13 @@ export function sentence(r: RepoView, p: Progress | undefined, now: number): str
         return "There isn't room for it yet. StarVault keeps space free for your computer, and downloads it when there's room.";
       }
       if (r.hold === Hold.HoldRunaway) {
-        return "Its history keeps being rewritten on GitHub, and keeping every version was filling your disk, so updates are held. Everything preserved so far is kept. Letting it continue comes in a later version.";
+        return "Its history keeps being rewritten on GitHub, and keeping every version was filling your disk, so updates are held. Everything preserved so far is kept. Letting it continue starts a new day's allowance.";
       }
-      return `It's about ${bytes(r.sizeBytes)}, so StarVault waits for your OK before downloading it. Allowing large downloads comes in a later version.`;
+      const room = free > 0 ? ` You have ${bytes(free)} free.` : "";
+      if (r.hold === Hold.HoldOversized) {
+        return `Much larger than GitHub reported: its files alone are about ${bytes(r.heldBytes)}, so StarVault waits for your OK.${room}`;
+      }
+      return `About ${bytes(r.estimates.fullBytes)} with full history.${room}`;
     case Status.StatusCantUpdate:
       return `Since ${date(r.problemSince, now)}: ${r.problemSentence || "the download keeps failing."} StarVault tries again ${when(r.nextAttemptAt, now)}.`;
     case Status.StatusGone: {

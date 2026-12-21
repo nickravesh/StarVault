@@ -308,6 +308,10 @@ type RepoDetail struct {
 	PreservedBytes int64     `json:"preservedBytes"`
 	PreservedCount int       `json:"preservedCount"`
 	NextCheckAt    time.Time `json:"nextCheckAt,omitzero"`
+	// Allowed is the history the user allowed a held repo with, or "".
+	Allowed domain.History `json:"allowed"`
+	// HeldBytes is what an oversized download measured.
+	HeldBytes int64 `json:"heldBytes"`
 	// Preserved lists the preserved versions, newest first.
 	Preserved []PreservedVersion `json:"preserved"`
 }
@@ -330,14 +334,14 @@ func (db *DB) Repo(ctx context.Context, id int64, now time.Time) (RepoDetail, er
 			r.github_id, r.topics_json, r.default_branch, r.folder, r.fork, r.upstream_size_kb, r.upstream,
 			r.last_checked_at, r.problem_since, r.problem_sentence, r.problem_detail, r.first_seen_at, r.next_attempt_at,
 			r.folder_state, r.previous_name, `+unstarredSQL+`, r.gone_reason, r.gone_at, r.folder_branch, r.folder_commit_at,
-			r.rewritten_at, r.lfs, r.submodules, r.preserved_bytes, r.preserved_count, r.next_check_at
+			r.rewritten_at, r.lfs, r.submodules, r.preserved_bytes, r.preserved_count, r.next_check_at, r.allowed, r.held_bytes
 		FROM repos r WHERE r.id = `+idArg, a.list...).Scan(
 		&d.ID, &d.FullName, &d.Description, &d.Language, &d.Status, &d.History, &d.Hold,
 		&d.SizeBytes, &d.SizeIsEstimate, &updated, &starred, &pushed, &d.Stars, &d.Archived, &d.ProblemCode,
 		&d.GitHubID, &topics, &d.DefaultBranch, &folder, &d.Fork, &d.UpstreamSizeKB, &d.Upstream,
 		&checked, &since, &d.ProblemSentence, &d.ProblemDetail, &first, &next,
 		&d.FolderState, &d.PreviousName, &d.Unstarred, &d.GoneReason, &goneAt, &d.FolderBranch, &folderAt,
-		&rewritten, &d.LFS, &d.Submodules, &d.PreservedBytes, &d.PreservedCount, &nextCheck)
+		&rewritten, &d.LFS, &d.Submodules, &d.PreservedBytes, &d.PreservedCount, &nextCheck, &d.Allowed, &d.HeldBytes)
 	if errors.Is(err, sql.ErrNoRows) {
 		return d, ErrNotFound
 	}

@@ -31,6 +31,8 @@ type Work struct {
 	RunawaySince time.Time `json:"runawaySince"`
 	RunawayBytes int64     `json:"runawayBytes"`
 	Allowed      bool      `json:"allowed"`
+	// HeldBytes is what an oversized download measured, once allowed.
+	HeldBytes int64 `json:"heldBytes"`
 }
 
 // Download is the phase 1 name for a first download.
@@ -41,13 +43,13 @@ func (w Work) IsUpdate() bool { return w.Folder != "" }
 
 const workCols = `r.id, r.github_id, r.full_name, r.history,
 	r.upstream_size_kb, r.default_branch, r.upstream_pushed_at, r.archived, COALESCE(r.folder, ''), r.folder_head,
-	r.folder_branch, r.folder_state, r.attempts, r.problem_since, r.runaway_since, r.runaway_bytes, r.allowed <> ''`
+	r.folder_branch, r.folder_state, r.attempts, r.problem_since, r.runaway_since, r.runaway_bytes, r.allowed <> '', r.held_bytes`
 
 func scanWork(sc interface{ Scan(...any) error }) (Work, error) {
 	var w Work
 	var pushed, since, runaway sql.NullString
 	err := sc.Scan(&w.RepoID, &w.GitHubID, &w.FullName, &w.History, &w.SizeKB, &w.DefaultBranch, &pushed, &w.Archived,
-		&w.Folder, &w.FolderHead, &w.FolderBranch, &w.FolderState, &w.Attempts, &since, &runaway, &w.RunawayBytes, &w.Allowed)
+		&w.Folder, &w.FolderHead, &w.FolderBranch, &w.FolderState, &w.Attempts, &since, &runaway, &w.RunawayBytes, &w.Allowed, &w.HeldBytes)
 	w.PushedAt, w.ProblemSince, w.RunawaySince = parseTS(pushed), parseTS(since), parseTS(runaway)
 	return w, err
 }
@@ -197,11 +199,12 @@ type CopyFacts struct {
 	RunawayBytes int64
 }
 
-// FinishDownload records a completed first copy and ends its operation.
+// FinishDownload records a completed first copy and ends its operation. A
+// hold the user allowed ends with it: it was about the download.
 func (db *DB) FinishDownload(ctx context.Context, repoID int64, f CopyFacts, now time.Time) (int64, error) {
 	return db.write(ctx, func(tx *sql.Tx) (bool, error) {
 		if _, err := tx.ExecContext(ctx, `
-			UPDATE repos SET folder = ?, disk_bytes = ?, history = ?, last_updated_at = ?, last_checked_at = ?,
+			UPDATE repos SET folder = ?, disk_bytes = ?, history = ?, last_updated_at = ?, last_checked_at = ?, hold = '',
 				pushed_at_seen = COALESCE(?, upstream_pushed_at), next_check_at = ?, folder_state = '', folder_head = ?,
 				folder_branch = ?, folder_commit_at = ?, lfs = ?, submodules = ?,
 				problem_code = '', problem_since = NULL, problem_sentence = '', problem_detail = '', problem_noted_at = NULL,

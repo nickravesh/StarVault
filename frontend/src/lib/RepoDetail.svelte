@@ -8,7 +8,7 @@
   import { bytes, date, exact, relTime, splitName } from "./format";
   import { clock } from "./clock.svelte";
   import { keys } from "./platform";
-  import { History, Status } from "$bindings/starvault/core/domain/models";
+  import { History, Hold, Status } from "$bindings/starvault/core/domain/models";
   import type { Problem } from "$bindings/starvault/core/domain/models";
   import type { Progress, RepoView } from "$bindings/starvault/core/vault/models";
   import type { Opener } from "$bindings/starvault/core/platform/models";
@@ -20,15 +20,34 @@
     fileManager: string;
     hint: boolean;
     problem: Problem | null;
+    /** free space on the vault's disk, for a held repo's figures */
+    free: number;
     onopen: () => void;
     onreveal: () => void;
     ongithub: () => void;
     onupdate: () => void;
     onswitch: () => void;
     onmove: () => void;
+    onallow: (history: History) => void;
+    oncancel: () => void;
   };
-  let { repo, progress, editor, fileManager, hint, problem, onopen, onreveal, ongithub, onupdate, onswitch, onmove }: Props =
-    $props();
+  let {
+    repo,
+    progress,
+    editor,
+    fileManager,
+    hint,
+    problem,
+    free,
+    onopen,
+    onreveal,
+    ongithub,
+    onupdate,
+    onswitch,
+    onmove,
+    onallow,
+    oncancel,
+  }: Props = $props();
 
   let copied = $state<number | null>(null);
   async function copy(id: number, commit: string) {
@@ -49,6 +68,12 @@
   let openLabel = $derived(!editor || editor.id === "system" ? "Open folder" : `Open in ${editor.name}`);
   let extra = $derived(clauses(repo, clock.now));
   let failing = $derived(!!repo.problemCode && repo.status !== Status.StatusGone && !repo.downloading);
+  // A held repo the user can allow (spec §3.3); a runaway repo continues.
+  let allowable = $derived(
+    repo.status === Status.StatusNeedsOK &&
+      [Hold.HoldSize, Hold.HoldOversized, Hold.HoldSpaceLimit, Hold.HoldRunaway].includes(repo.hold),
+  );
+  let cancellable = $derived(!!repo.allowed && !kept && repo.status !== Status.StatusNeedsOK);
   let from = $derived(
     repo.sources.map((s) => (s === "added" ? "Added by you" : "@" + s.replace(/^stars:/, ""))).join(", "),
   );
@@ -64,7 +89,7 @@
 
   <div class="bg-background rounded-md border px-2.5 py-2" aria-live="polite">
     <span class="font-medium {st?.cls ?? ''}"><span aria-hidden="true">{st?.glyph}</span> {st?.word}</span>.
-    {sentence(repo, progress, clock.now)}
+    {sentence(repo, progress, clock.now, free)}
     {#each extra as c (c.text)}
       <p class="m-0 mt-1.5">{c.text}</p>
       {#if c.action === "switch"}
@@ -75,6 +100,20 @@
     {/each}
     {#if failing}
       <Button size="sm" variant="outline" class="mt-1.5" onclick={onupdate}>Try again</Button>
+    {/if}
+    {#if allowable && repo.hold === Hold.HoldRunaway}
+      <Button size="sm" variant="outline" class="mt-1.5" onclick={() => onallow(repo.history)}>Keep updating</Button>
+    {:else if allowable}
+      <div class="mt-1.5 flex flex-col items-start gap-1.5">
+        <Button size="sm" variant="outline" onclick={() => onallow(History.HistoryFull)}>
+          Download full history (≈{bytes(repo.estimates.fullBytes)})
+        </Button>
+        <Button size="sm" variant="outline" onclick={() => onallow(History.HistoryCurrent)}>
+          Download current version only (≈{bytes(repo.estimates.currentBytes)})
+        </Button>
+      </div>
+    {:else if cancellable}
+      <Button size="sm" variant="outline" class="mt-1.5" onclick={oncancel}>Cancel</Button>
     {/if}
   </div>
 

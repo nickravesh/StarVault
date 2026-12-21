@@ -253,6 +253,15 @@ func (v *openVault) start(w index.Work, class int, now time.Time) bool {
 	}
 	kind := "download"
 	est := int64(float64(domain.EstimateDiskBytes(w.SizeKB, w.History)) * domain.ReserveFactor)
+	if w.HeldBytes > 0 {
+		// An allowed oversized repo reserves what it measured.
+		e := estimates(w.SizeKB, w.HeldBytes)
+		need := e.FullBytes
+		if w.History == domain.HistoryCurrent {
+			need = e.CurrentBytes
+		}
+		est = max(est, int64(float64(need)*domain.ReserveFactor))
+	}
 	if w.IsUpdate() {
 		// An update brings only what changed; a tenth of the repo is plenty.
 		kind, est = "update", int64(float64(w.SizeKB*1024)*domain.UpdateReserveFraction)

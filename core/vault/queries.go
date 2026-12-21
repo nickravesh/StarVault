@@ -109,6 +109,8 @@ type RepoView struct {
 	// which: "download" or "update".
 	Downloading bool   `json:"downloading"`
 	Operation   string `json:"operation"`
+	// Estimates are what the repo would need with each history, for Allow.
+	Estimates Estimates `json:"estimates"`
 }
 
 // Repo returns one repo's details.
@@ -124,7 +126,7 @@ func (s *Service) Repo(ctx context.Context, id int64) (RepoView, *domain.Problem
 	if err != nil {
 		return RepoView{}, domain.Internal(err)
 	}
-	rv := RepoView{RepoDetail: d}
+	rv := RepoView{RepoDetail: d, Estimates: estimates(d.UpstreamSizeKB, d.HeldBytes)}
 	if d.Folder != "" {
 		rv.Path, _ = v.repoPath(d.Folder)
 	}

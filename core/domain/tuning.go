@@ -86,8 +86,10 @@ const (
 	TokenOfferStars = 1500
 
 	// OversizeFactor: a download whose files turn out more than this many
-	// times its estimate stops and waits for the user's OK (spec §3.3, S3).
-	OversizeFactor = 4.0
+	// times its estimate stops and waits for the user's OK (system design
+	// §3.7, S3). Working trees under OversizeMinBytes never wait.
+	OversizeFactor         = 4.0
+	OversizeMinBytes int64 = 1 << 30
 
 	// SpaceLimitOfferFraction: the welcome screen offers a space limit when
 	// the estimate is more than this share of free space (spec §3.1).

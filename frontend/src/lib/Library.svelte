@@ -445,6 +445,15 @@
             const id = selected!.id;
             act(() => VS.MoveFolder(id));
           }}
+          free={summary?.disk.free ?? 0}
+          onallow={(h) => {
+            const id = selected!.id;
+            act(() => VS.Allow([id], h));
+          }}
+          oncancel={() => {
+            const id = selected!.id;
+            act(() => VS.Cancel(id));
+          }}
         />
       {:else}
         <p class="text-muted-foreground m-0 p-4">Select a repo to see it here.</p>

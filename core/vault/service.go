@@ -87,6 +87,9 @@ type Config struct {
 	ProbeEvery   time.Duration
 	// RunawayMinBytes is the runaway guard's floor.
 	RunawayMinBytes int64
+	// OversizeMinBytes is the oversize check's floor: smaller working trees
+	// never wait for an OK, whatever the estimate.
+	OversizeMinBytes int64
 	// NotifyDelay is how long notifications wait to be combined.
 	NotifyDelay time.Duration
 }
@@ -135,6 +138,9 @@ func New(cfg Config) *Service {
 	def(&cfg.NotifyDelay, 2*time.Second)
 	if cfg.RunawayMinBytes <= 0 {
 		cfg.RunawayMinBytes = domain.RunawayMinBytes
+	}
+	if cfg.OversizeMinBytes <= 0 {
+		cfg.OversizeMinBytes = domain.OversizeMinBytes
 	}
 	if cfg.NewDisk == nil {
 		cfg.NewDisk = func(p string) Disk { return diskguard.New(p) }

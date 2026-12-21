@@ -82,6 +82,11 @@ export function line(e: ActivityEntry): Line {
       return l("Updates were paused while StarVault was quit", "", undefined);
     case "runaway":
       return l("", `: history keeps being rewritten on GitHub (${bytes(num(d.bytes))} preserved today), so updates are held. Everything preserved so far is kept.`);
+    case "allowed":
+      if (d.continued) return l("Let ", " keep updating");
+      return l("Allowed ", d.history === "current" ? " to download the current version only" : " to download with full history");
+    case "oversized":
+      return l("", ` is much larger than GitHub reported (${bytes(num(d.bytes))} of files), so it waits for your OK`);
     case "adopted":
       return l("Found an existing copy of ", ` in ${str(d.folder)}`);
     default:

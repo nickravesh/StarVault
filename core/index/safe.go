@@ -1,0 +1,95 @@
+package index
+
+import (
+	"context"
+	"database/sql"
+
+	"starvault/core/domain"
+)
+
+// Phase 3 writes: allowing held repos, removal and maintenance.
+
+// Allow lets held repos past an allowable hold (spec §3.3). A repo with no
+// copy yet gets the history the user chose and keeps its hold until the
+// download finishes, so Cancel can return it. A runaway repo keeps its
+// history; its hold ends and the guard's window starts again. It returns
+// the repos it allowed.
+func (db *DB) Allow(ctx context.Context, ids []int64, h domain.History) ([]Allowed, int64, error) {
+	var out []Allowed
+	rev, err := db.write(ctx, func(tx *sql.Tx) (bool, error) {
+		// SET expressions all see the row as it was.
+		rows, err := tx.QueryContext(ctx, `
+			UPDATE repos SET
+				history = CASE WHEN hold = 'runaway' THEN history ELSE :h END,
+				allowed = CASE WHEN hold = 'runaway' THEN '' ELSE :h END,
+				hold = CASE WHEN hold = 'runaway' THEN '' ELSE hold END,
+				runaway_since = CASE WHEN hold = 'runaway' THEN NULL ELSE runaway_since END,
+				runaway_bytes = CASE WHEN hold = 'runaway' THEN 0 ELSE runaway_bytes END,
+				next_attempt_at = NULL
+			WHERE id IN (SELECT value FROM json_each(:ids)) AND removed_at IS NULL
+				AND (hold = 'runaway' OR (hold IN ('size', 'oversized', 'spaceLimit') AND allowed = '' AND last_updated_at IS NULL))
+			RETURNING id, allowed = ''`, sql.Named("h", string(h)), sql.Named("ids", jsonIDs(ids)))
+		if err != nil {
+			return false, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var a Allowed
+			if err := rows.Scan(&a.ID, &a.Continued); err != nil {
+				return false, err
+			}
+			out = append(out, a)
+		}
+		return len(out) > 0, rows.Err()
+	})
+	return out, rev, err
+}
+
+// Allowed is a repo Allow let through. Continued is set for a runaway repo
+// that keeps updating, rather than a download.
+type Allowed struct {
+	ID        int64
+	Continued bool
+}
+
+// Disallow returns an allowed repo that has no copy yet to Needs your OK,
+// with the history the policy gave it: Cancel (spec §3.3).
+func (db *DB) Disallow(ctx context.Context, id int64) (bool, int64, error) {
+	var changed bool
+	rev, err := db.write(ctx, func(tx *sql.Tx) (bool, error) {
+		res, err := tx.ExecContext(ctx, `
+			UPDATE repos SET allowed = '',
+				history = CASE WHEN upstream_size_kb <= :full THEN 'full' ELSE 'current' END
+			WHERE id = :id AND allowed <> '' AND hold <> '' AND last_updated_at IS NULL`,
+			sql.Named("full", domain.FullHistoryMaxKB), sql.Named("id", id))
+		if err != nil {
+			return false, err
+		}
+		n, _ := res.RowsAffected()
+		changed = n > 0
+		return changed, nil
+	})
+	return changed, rev, err
+}
+
+// HoldOversized holds a repo whose download found far more files than its
+// estimate, recording what it measured (system design §3.7).
+func (db *DB) HoldOversized(ctx context.Context, id, treeBytes int64) (int64, error) {
+	return db.write(ctx, func(tx *sql.Tx) (bool, error) {
+		_, err := tx.ExecContext(ctx, `UPDATE repos SET hold = 'oversized', held_bytes = ?, allowed = '' WHERE id = ?`, treeBytes, id)
+		return true, err
+	})
+}
+
+func scanIDs(rows *sql.Rows) ([]int64, error) {
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}

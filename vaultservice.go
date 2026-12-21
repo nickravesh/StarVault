@@ -258,6 +258,17 @@ func (s *VaultService) MoveFolder(ctx context.Context, id int64) error {
 	return fail(s.svc.MoveFolder(ctx, id))
 }
 
+// Allow lets held repos download with the chosen history, or lets a
+// runaway repo keep updating.
+func (s *VaultService) Allow(ctx context.Context, ids []int64, history domain.History) error {
+	return fail(s.svc.Allow(ctx, ids, history))
+}
+
+// Cancel stops an allowed download and returns the repo to Needs your OK.
+func (s *VaultService) Cancel(ctx context.Context, id int64) error {
+	return fail(s.svc.Cancel(ctx, id))
+}
+
 // Settings returns the Behaviour settings.
 func (s *VaultService) Settings() vault.Settings {
 	return s.svc.Settings()

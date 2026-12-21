@@ -32,6 +32,9 @@ func (v *openVault) download(ctx context.Context, w index.Work, staging string, 
 		Progress: v.progress(w.RepoID),
 		Room: func(tree int64) error {
 			treeBytes = tree
+			if limit := v.oversizeLimit(w.SizeKB, w.History, w.HeldBytes); tree > limit {
+				return errOversized{tree, limit}
+			}
 			return v.disk.Fits(tree, res)
 		},
 	})
@@ -42,6 +45,17 @@ func (v *openVault) download(ctx context.Context, w index.Work, staging string, 
 		return
 	}
 	_ = os.RemoveAll(staging)
+	var big errOversized
+	if errors.As(err, &big) && ctx.Err() == nil {
+		// Far larger than GitHub said: wait for the user's OK (§3.7).
+		bg := context.Background()
+		_, _ = v.db.CancelOperation(bg, w.RepoID)
+		if rev, err := v.db.HoldOversized(bg, w.RepoID, big.tree); err == nil {
+			v.s.changed(rev, w.RepoID)
+			v.activity("oversized", w.RepoID, 0, map[string]any{"bytes": big.tree})
+		}
+		return
+	}
 	var nr *diskguard.ErrNoRoom
 	if errors.As(err, &nr) && ctx.Err() == nil {
 		// Bigger than GitHub said: wait for room (system design §3.7).

@@ -348,6 +348,14 @@
           their history is rewritten.
         </p>
         <Button size="sm" variant="ghost" onclick={() => setFilter("is:current-only")}>See which</Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          onclick={() => {
+            dismissBanner();
+            act(() => VS.GetFullHistory([]));
+          }}>Get full history (≈{bytes(counts.currentOnlySavedBytes)} more)</Button
+        >
         <Button size="sm" variant="ghost" onclick={dismissBanner}>OK</Button>
       </div>
     {/if}
@@ -453,6 +461,10 @@
           oncancel={() => {
             const id = selected!.id;
             act(() => VS.Cancel(id));
+          }}
+          onfullhistory={() => {
+            const id = selected!.id;
+            act(() => VS.GetFullHistory([id]));
           }}
         />
       {:else}

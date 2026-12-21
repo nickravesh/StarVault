@@ -264,7 +264,13 @@ func (s *VaultService) Allow(ctx context.Context, ids []int64, history domain.Hi
 	return fail(s.svc.Allow(ctx, ids, history))
 }
 
-// Cancel stops an allowed download and returns the repo to Needs your OK.
+// GetFullHistory upgrades current-only repos to full history; with no ids,
+// every one.
+func (s *VaultService) GetFullHistory(ctx context.Context, ids []int64) error {
+	return fail(s.svc.GetFullHistory(ctx, ids))
+}
+
+// Cancel stops an allowed download, or getting a repo's full history.
 func (s *VaultService) Cancel(ctx context.Context, id int64) error {
 	return fail(s.svc.Cancel(ctx, id))
 }

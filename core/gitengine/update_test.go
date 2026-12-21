@@ -485,6 +485,36 @@ func TestCurrentOnlyUpdate(t *testing.T) {
 	}
 }
 
+// Get full history: a current-only copy updated with full history gains
+// every earlier commit, branch and tag, and its folder's git fetches every
+// branch from then on (spec §3.9).
+func TestGetFullHistory(t *testing.T) {
+	k := keep(t, testsupport.FixtureSpec{FullName: "o/up", Commits: 3, Branches: []string{"dev"}, Tags: []string{"v1"}}, domain.HistoryCurrent)
+	if !shallow(k.dir) {
+		t.Fatal("a current-only copy is shallow")
+	}
+	k.history = domain.HistoryFull
+	res := k.mustUpdate()
+	if shallow(k.dir) || len(res.Preserved) != 0 {
+		t.Fatalf("after getting full history: shallow=%v preserved=%v", shallow(k.dir), res.Preserved)
+	}
+	if n := userGit(t, k.dir, "rev-list", "--count", "HEAD"); n != "3" {
+		t.Errorf("every commit is there: %s", n)
+	}
+	k.authoritativeMatchesUpstream()
+	if got := userGit(t, k.dir, "config", "--get-all", "remote.origin.fetch"); got != "+refs/heads/*:refs/remotes/origin/*" {
+		t.Errorf("the folder's refspec: %q", got)
+	}
+	if remotes := k.refs("refs/remotes/origin/"); remotes["refs/remotes/origin/dev"] == "" {
+		t.Errorf("plain git sees every branch: %v", remotes)
+	}
+	// From now on it's an ordinary full-history copy: rewrites are preserved.
+	k.fx.Rewrite("o/up", "main", 0)
+	if res := k.mustUpdate(); len(res.Preserved) != 1 {
+		t.Errorf("a rewrite after getting full history is preserved: %+v", res.Preserved)
+	}
+}
+
 // An upstream that empties keeps everything it had as deleted refs, and
 // the folder stays as it was.
 func TestRepoBecomesEmpty(t *testing.T) {

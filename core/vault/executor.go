@@ -192,7 +192,7 @@ func (v *openVault) update(ctx context.Context, w index.Work, res *diskguard.Res
 		PushedAtSeen: w.PushedAt, NextCheck: v.nextCheck(w.Archived, now),
 		FolderState: ur.Folder.State, FolderHead: ur.Folder.Head, FolderBranch: ur.Folder.Branch, FolderAt: ur.Folder.At,
 		DefaultBranch: w.DefaultBranch, LFS: ur.LFS, Submodules: ur.Submodules, Changed: ur.Changed(),
-		RunawaySince: w.RunawaySince, RunawayBytes: w.RunawayBytes,
+		RunawaySince: w.RunawaySince, RunawayBytes: w.RunawayBytes, History: w.History,
 	}
 	var rewrites, side int
 	for _, p := range ur.Preserved {
@@ -221,7 +221,7 @@ func (v *openVault) update(ctx context.Context, w index.Work, res *diskguard.Res
 		facts.RunawayBytes += facts.PreservedBytes
 		runaway = facts.RunawayBytes > max(v.s.cfg.RunawayMinBytes, w.SizeKB*1024)
 	}
-	if facts.Changed {
+	if facts.Changed || w.Upgrade {
 		facts.DiskBytes, _ = gitengine.DiskUsage(dir)
 		v.rewriteSidecar(dir, w, ur.Folder)
 	}
@@ -237,7 +237,9 @@ func (v *openVault) update(ctx context.Context, w index.Work, res *diskguard.Res
 	if side > 0 {
 		v.daily("preservedSide", w.RepoID, side, true)
 	}
-	if facts.Changed && rewrites == 0 {
+	if w.Upgrade {
+		v.activity("fullHistory", w.RepoID, 0, nil)
+	} else if facts.Changed && rewrites == 0 {
 		v.daily("updated", w.RepoID, 1, false)
 	}
 	if runaway {

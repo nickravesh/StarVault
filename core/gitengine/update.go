@@ -200,10 +200,16 @@ func (e *Engine) fetch(ctx context.Context, req UpdateRequest) error {
 		args = append(args, "--depth", "1", "--", url,
 			"+refs/heads/"+req.DefaultBranch+":"+refIncoming+"heads/"+req.DefaultBranch)
 	} else {
+		// A current-only copy getting full history (spec §3.9): the
+		// earlier commits come with --unshallow.
+		if shallow(req.Dir) {
+			args = append(args, "--unshallow")
+		}
 		args = append(args, "--", url,
 			"+refs/heads/*:"+refIncoming+"heads/*",
 			"+refs/tags/*:"+refIncoming+"tags/*")
 	}
+	wasShallow := req.History == domain.HistoryFull && shallow(req.Dir)
 	err := e.runWithProgress(ctx, req.Dir, req.Progress, args...)
 	if err != nil && req.History == domain.HistoryCurrent && strings.Contains(strings.ToLower(err.Error()), "couldn't find remote ref") {
 		// The default branch is gone or the repo is empty: nothing to keep
@@ -214,7 +220,20 @@ func (e *Engine) fetch(ctx context.Context, req UpdateRequest) error {
 	if err != nil {
 		return classifyAs(err, "update")
 	}
+	if wasShallow {
+		// The folder's own git now fetches every branch, as a full clone's
+		// does; a current-only clone fetched only the default branch.
+		if _, err := e.run(ctx, req.Dir, "config", "--replace-all", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"); err != nil {
+			return classifyAs(err, "update")
+		}
+	}
 	return nil
+}
+
+// shallow reports whether a copy has only part of its history.
+func shallow(dir string) bool {
+	_, err := os.Stat(filepath.Join(dir, ".git", "shallow"))
+	return err == nil
 }
 
 type refEntry struct {

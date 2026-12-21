@@ -27,7 +27,12 @@ export const CURRENT_ONLY =
 export function sentence(r: RepoView, p: Progress | undefined, now: number, free = 0): string {
   switch (r.status) {
     case Status.StatusSafe:
+      if (r.downloading && r.operation === "upgrade") {
+        const pct = p && p.percent > 0 ? `, ${Math.round(p.percent)}%` : "";
+        return `Getting full history${pct}. Until it finishes, you have the current version only.`;
+      }
       if (r.downloading && r.operation === "update") return `Checking for updates. Last updated ${relTime(r.updatedAt, now)}.`;
+      if (r.upgradeRequested) return `Updated ${relTime(r.updatedAt, now)}. Getting its full history is next.`;
       if (r.history === History.HistoryCurrent) return `Updated ${relTime(r.updatedAt, now)}. ${CURRENT_ONLY}`;
       return `Updated ${relTime(r.updatedAt, now)}, with full history.`;
     case Status.StatusUpdating:

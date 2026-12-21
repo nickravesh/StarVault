@@ -166,9 +166,19 @@ func (v *openVault) fill(now time.Time) {
 		if free <= 0 {
 			return
 		}
+		// A repo that's busy keeps its request until the work in flight
+		// ends: that work may predate the request (Get full history asked
+		// for during a routine check).
 		v.mu.Lock()
-		delete(v.requested, id)
+		_, busy := v.active[id]
+		busy = busy || v.probing[id] || v.locked[id]
+		if !busy {
+			delete(v.requested, id)
+		}
 		v.mu.Unlock()
+		if busy {
+			continue
+		}
 		w, ok, err := v.db.WorkFor(v.ctx, id)
 		if err != nil || !ok {
 			continue
@@ -262,7 +272,12 @@ func (v *openVault) start(w index.Work, class int, now time.Time) bool {
 		}
 		est = max(est, int64(float64(need)*domain.ReserveFactor))
 	}
-	if w.IsUpdate() {
+	switch {
+	case w.Upgrade:
+		// Getting full history brings every earlier version.
+		full := domain.EstimateDiskBytes(w.SizeKB, domain.HistoryFull) - domain.EstimateDiskBytes(w.SizeKB, domain.HistoryCurrent)
+		kind, est = "upgrade", int64(float64(full)*domain.ReserveFactor)
+	case w.IsUpdate():
 		// An update brings only what changed; a tenth of the repo is plenty.
 		kind, est = "update", int64(float64(w.SizeKB*1024)*domain.UpdateReserveFraction)
 	}

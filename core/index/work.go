@@ -33,6 +33,9 @@ type Work struct {
 	Allowed      bool      `json:"allowed"`
 	// HeldBytes is what an oversized download measured, once allowed.
 	HeldBytes int64 `json:"heldBytes"`
+	// Upgrade is set when a current-only copy is getting full history;
+	// History is then full.
+	Upgrade bool `json:"upgrade"`
 }
 
 // Download is the phase 1 name for a first download.
@@ -41,15 +44,17 @@ type Download = Work
 // IsUpdate reports whether a copy already exists.
 func (w Work) IsUpdate() bool { return w.Folder != "" }
 
-const workCols = `r.id, r.github_id, r.full_name, r.history,
+const workCols = `r.id, r.github_id, r.full_name, CASE WHEN r.upgrade_requested_at IS NOT NULL THEN 'full' ELSE r.history END,
 	r.upstream_size_kb, r.default_branch, r.upstream_pushed_at, r.archived, COALESCE(r.folder, ''), r.folder_head,
-	r.folder_branch, r.folder_state, r.attempts, r.problem_since, r.runaway_since, r.runaway_bytes, r.allowed <> '', r.held_bytes`
+	r.folder_branch, r.folder_state, r.attempts, r.problem_since, r.runaway_since, r.runaway_bytes, r.allowed <> '', r.held_bytes,
+	r.upgrade_requested_at IS NOT NULL`
 
 func scanWork(sc interface{ Scan(...any) error }) (Work, error) {
 	var w Work
 	var pushed, since, runaway sql.NullString
 	err := sc.Scan(&w.RepoID, &w.GitHubID, &w.FullName, &w.History, &w.SizeKB, &w.DefaultBranch, &pushed, &w.Archived,
-		&w.Folder, &w.FolderHead, &w.FolderBranch, &w.FolderState, &w.Attempts, &since, &runaway, &w.RunawayBytes, &w.Allowed, &w.HeldBytes)
+		&w.Folder, &w.FolderHead, &w.FolderBranch, &w.FolderState, &w.Attempts, &since, &runaway, &w.RunawayBytes, &w.Allowed, &w.HeldBytes,
+		&w.Upgrade)
 	w.PushedAt, w.ProblemSince, w.RunawaySince = parseTS(pushed), parseTS(since), parseTS(runaway)
 	return w, err
 }
@@ -241,6 +246,8 @@ func (db *DB) FinishUpdate(ctx context.Context, repoID int64, f CopyFacts, now t
 				rewritten_at = COALESCE(:rewritten, rewritten_at),
 				default_branch = CASE WHEN :branch <> '' THEN :branch ELSE default_branch END,
 				lfs = :lfs, submodules = :subs,
+				history = CASE WHEN :history <> '' THEN :history ELSE history END,
+				upgrade_requested_at = CASE WHEN :history = 'full' THEN NULL ELSE upgrade_requested_at END,
 				preserved_bytes = preserved_bytes + :pbytes,
 				preserved_count = (SELECT COUNT(*) FROM preserved_versions WHERE repo_id = :id),
 				runaway_since = :rsince, runaway_bytes = :rbytes,
@@ -252,6 +259,7 @@ func (db *DB) FinishUpdate(ctx context.Context, repoID int64, f CopyFacts, now t
 			sql.Named("fstate", f.FolderState), sql.Named("fhead", f.FolderHead), sql.Named("fbranch", f.FolderBranch),
 			sql.Named("fat", ts(f.FolderAt)), sql.Named("rewritten", ts(f.RewrittenAt)), sql.Named("branch", branch),
 			sql.Named("lfs", f.LFS), sql.Named("subs", f.Submodules), sql.Named("pbytes", f.PreservedBytes),
+			sql.Named("history", string(f.History)),
 			sql.Named("rsince", ts(f.RunawaySince)), sql.Named("rbytes", f.RunawayBytes), sql.Named("id", repoID)); err != nil {
 			return false, err
 		}

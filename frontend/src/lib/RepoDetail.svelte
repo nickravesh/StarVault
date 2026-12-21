@@ -30,6 +30,7 @@
     onmove: () => void;
     onallow: (history: History) => void;
     oncancel: () => void;
+    onfullhistory: () => void;
   };
   let {
     repo,
@@ -47,6 +48,7 @@
     onmove,
     onallow,
     oncancel,
+    onfullhistory,
   }: Props = $props();
 
   let copied = $state<number | null>(null);
@@ -73,7 +75,13 @@
     repo.status === Status.StatusNeedsOK &&
       [Hold.HoldSize, Hold.HoldOversized, Hold.HoldSpaceLimit, Hold.HoldRunaway].includes(repo.hold),
   );
-  let cancellable = $derived(!!repo.allowed && !kept && repo.status !== Status.StatusNeedsOK);
+  let cancellable = $derived(
+    (!!repo.allowed && !kept && repo.status !== Status.StatusNeedsOK) || repo.upgradeRequested,
+  );
+  // Get full history (spec §3.9): a kept current-only repo still on GitHub.
+  let upgradable = $derived(
+    kept && repo.history === History.HistoryCurrent && !repo.upgradeRequested && repo.status !== Status.StatusGone,
+  );
   let from = $derived(
     repo.sources.map((s) => (s === "added" ? "Added by you" : "@" + s.replace(/^stars:/, ""))).join(", "),
   );
@@ -114,6 +122,10 @@
       </div>
     {:else if cancellable}
       <Button size="sm" variant="outline" class="mt-1.5" onclick={oncancel}>Cancel</Button>
+    {:else if upgradable}
+      <Button size="sm" variant="outline" class="mt-1.5" disabled={repo.downloading} onclick={onfullhistory}>
+        Get full history (≈{bytes(Math.max(repo.estimates.fullBytes - repo.estimates.currentBytes, 0))} more)
+      </Button>
     {/if}
   </div>
 

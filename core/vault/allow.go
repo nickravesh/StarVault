@@ -41,14 +41,47 @@ func (s *Service) Allow(ctx context.Context, ids []int64, h domain.History) *dom
 	return nil
 }
 
-// Cancel stops an allowed download, discards what it downloaded, and
-// returns the repo to Needs your OK (spec §3.3).
+// GetFullHistory upgrades repos kept as current version only to full
+// history (spec §3.9); with no ids, every one. It runs as an update that
+// fetches every earlier version, so until it succeeds the repo stays
+// current version only, and cancelling or a failure changes nothing.
+func (s *Service) GetFullHistory(ctx context.Context, ids []int64) *domain.Problem {
+	v, prob := s.vault()
+	if prob != nil {
+		return prob
+	}
+	got, rev, err := v.db.RequestUpgrade(ctx, ids, s.cfg.Now())
+	if err != nil {
+		return domain.Internal(err)
+	}
+	if len(got) == 0 && len(ids) > 0 {
+		return domain.NewProblem(domain.CodeFolderBusy, domain.ScopeRepo,
+			"Only a repo kept as current version only, and still on GitHub, can get its full history.", "")
+	}
+	if len(ids) > 0 {
+		v.mu.Lock()
+		for _, id := range got {
+			v.requested[id] = true
+		}
+		v.mu.Unlock()
+	}
+	s.changed(rev, got...)
+	v.kick()
+	return nil
+}
+
+// Cancel stops an allowed download, discarding what it downloaded, and
+// returns the repo to Needs your OK (spec §3.3); or it stops getting a
+// repo's full history, which stays current version only.
 func (s *Service) Cancel(ctx context.Context, id int64) *domain.Problem {
 	v, prob := s.vault()
 	if prob != nil {
 		return prob
 	}
 	changed, rev, err := v.db.Disallow(ctx, id)
+	if err == nil && !changed {
+		changed, rev, err = v.db.CancelUpgrade(ctx, id)
+	}
 	if err != nil {
 		return domain.Internal(err)
 	}

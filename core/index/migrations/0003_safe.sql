@@ -16,6 +16,12 @@ ALTER TABLE repos ADD COLUMN purged_at TEXT;
 -- reserves that.
 ALTER TABLE repos ADD COLUMN held_bytes INTEGER NOT NULL DEFAULT 0;
 
+-- Get full history (spec §3.9): set while a current-only copy waits to be
+-- upgraded. Its updates fetch full history until one succeeds; history
+-- stays 'current' until then, so a cancelled or failed upgrade changes
+-- nothing.
+ALTER TABLE repos ADD COLUMN upgrade_requested_at TEXT;
+
 -- Maintenance (§3.6): a connectivity check about monthly, a full check
 -- quarterly, and a repack weekly, each spread so they don't bunch up.
 ALTER TABLE repos ADD COLUMN next_verify_at TEXT;

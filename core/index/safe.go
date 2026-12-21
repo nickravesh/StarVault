@@ -3,6 +3,7 @@ package index
 import (
 	"context"
 	"database/sql"
+	"time"
 
 	"starvault/core/domain"
 )
@@ -62,6 +63,43 @@ func (db *DB) Disallow(ctx context.Context, id int64) (bool, int64, error) {
 				history = CASE WHEN upstream_size_kb <= :full THEN 'full' ELSE 'current' END
 			WHERE id = :id AND allowed <> '' AND hold <> '' AND last_updated_at IS NULL`,
 			sql.Named("full", domain.FullHistoryMaxKB), sql.Named("id", id))
+		if err != nil {
+			return false, err
+		}
+		n, _ := res.RowsAffected()
+		changed = n > 0
+		return changed, nil
+	})
+	return changed, rev, err
+}
+
+// RequestUpgrade marks current-only copies to get full history (spec
+// §3.9), due now. With no ids, every one. Repos gone from GitHub can't be
+// upgraded. It returns the repos it marked.
+func (db *DB) RequestUpgrade(ctx context.Context, ids []int64, now time.Time) ([]int64, int64, error) {
+	var out []int64
+	rev, err := db.write(ctx, func(tx *sql.Tx) (bool, error) {
+		rows, err := tx.QueryContext(ctx, `
+			UPDATE repos SET upgrade_requested_at = :now, next_attempt_at = NULL, next_check_at = :now
+			WHERE (:all OR id IN (SELECT value FROM json_each(:ids))) AND removed_at IS NULL
+				AND last_updated_at IS NOT NULL AND history = 'current' AND upstream IN ('present', 'unknown')
+				AND upgrade_requested_at IS NULL
+			RETURNING id`, sql.Named("now", ts(now)), sql.Named("all", len(ids) == 0), sql.Named("ids", jsonIDs(ids)))
+		if err != nil {
+			return false, err
+		}
+		out, err = scanIDs(rows)
+		return len(out) > 0, err
+	})
+	return out, rev, err
+}
+
+// CancelUpgrade forgets a requested upgrade; the copy stays current version
+// only.
+func (db *DB) CancelUpgrade(ctx context.Context, id int64) (bool, int64, error) {
+	var changed bool
+	rev, err := db.write(ctx, func(tx *sql.Tx) (bool, error) {
+		res, err := tx.ExecContext(ctx, `UPDATE repos SET upgrade_requested_at = NULL WHERE id = ? AND upgrade_requested_at IS NOT NULL`, id)
 		if err != nil {
 			return false, err
 		}

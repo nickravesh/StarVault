@@ -85,6 +85,8 @@ export function line(e: ActivityEntry): Line {
     case "allowed":
       if (d.continued) return l("Let ", " keep updating");
       return l("Allowed ", d.history === "current" ? " to download the current version only" : " to download with full history");
+    case "fullHistory":
+      return l("Got the full history of ", "");
     case "oversized":
       return l("", ` is much larger than GitHub reported (${bytes(num(d.bytes))} of files), so it waits for your OK`);
     case "adopted":

@@ -17,8 +17,9 @@ import (
 	"starvault/core/testsupport"
 )
 
-// gatedGit holds one repo's clone until its operation is cancelled, after
-// it has started writing to staging, so a test can act mid-download.
+// gatedGit holds one repo's clone or upgrade until its operation is
+// cancelled, after it has started writing to staging, so a test can act
+// mid-download.
 type gatedGit struct {
 	Git
 	mu   sync.Mutex
@@ -44,6 +45,19 @@ func (g *gatedGit) Clone(ctx context.Context, req gitengine.CloneRequest) (giten
 		return gitengine.CloneResult{}, ctx.Err()
 	}
 	return g.Git.Clone(ctx, req)
+}
+
+// Update holds only full-history updates (Get full history), so a
+// current-only copy's routine checks still run.
+func (g *gatedGit) Update(ctx context.Context, req gitengine.UpdateRequest) (gitengine.UpdateResult, error) {
+	g.mu.Lock()
+	held := g.gate[req.FullName] && req.History == domain.HistoryFull
+	g.mu.Unlock()
+	if held {
+		<-ctx.Done()
+		return gitengine.UpdateResult{}, ctx.Err()
+	}
+	return g.Git.Update(ctx, req)
 }
 
 // gated wraps the service's git in a gatedGit.
@@ -194,4 +208,62 @@ func TestAllowRunawayContinues(t *testing.T) {
 		r := repoNamed(t, s, "owner0/repo0")
 		return r.Hold == domain.HoldRunaway && r.PreservedCount == 2
 	})
+}
+
+// Get full history upgrades a current-only copy in place; cancelling it
+// leaves the copy as it was (spec §3.9).
+func TestGetFullHistory(t *testing.T) {
+	w := newWorld(t, 4, map[int]int64{3: 2 << 20}) // #3: 2 GB → current only
+	s := w.service(t)
+	g := gated(s)
+	w.keepAll(t, s, 4)
+	rv := repoNamed(t, s, "owner0/repo3")
+	if rv.History != domain.HistoryCurrent {
+		t.Fatalf("history %s", rv.History)
+	}
+	if n := gitAt(t, rv.Path, "rev-list", "--count", "HEAD"); n != "1" {
+		t.Fatalf("a current-only copy has one commit: %s", n)
+	}
+	full := repoNamed(t, s, "owner0/repo0")
+	if prob := s.GetFullHistory(ctx, []int64{full.ID}); prob == nil {
+		t.Error("a full-history repo can't get full history again")
+	}
+
+	// Cancelled mid-way: still current version only.
+	g.hold("owner0/repo3", true)
+	if prob := s.GetFullHistory(ctx, []int64{rv.ID}); prob != nil {
+		t.Fatal(prob)
+	}
+	waitFor(t, "the upgrade to start", 10*time.Second, func() bool {
+		r := repoNamed(t, s, "owner0/repo3")
+		return r.Downloading && r.Operation == "upgrade" && r.UpgradeRequested
+	})
+	if prob := s.Cancel(ctx, rv.ID); prob != nil {
+		t.Fatal(prob)
+	}
+	// The routine check that was due may run next, as current version only.
+	waitFor(t, "the upgrade to stop", 10*time.Second, func() bool {
+		r := repoNamed(t, s, "owner0/repo3")
+		return r.Operation != "upgrade" && r.Status == domain.StatusSafe
+	})
+	rv = repoNamed(t, s, "owner0/repo3")
+	if rv.History != domain.HistoryCurrent || rv.UpgradeRequested || rv.ProblemCode != "" {
+		t.Errorf("after cancel: %s requested=%v problem=%q", rv.History, rv.UpgradeRequested, rv.ProblemCode)
+	}
+
+	g.hold("owner0/repo3", false)
+	if prob := s.GetFullHistory(ctx, []int64{rv.ID}); prob != nil {
+		t.Fatal(prob)
+	}
+	waitFor(t, "full history", 20*time.Second, func() bool { return repoNamed(t, s, "owner0/repo3").History == domain.HistoryFull })
+	rv = repoNamed(t, s, "owner0/repo3")
+	if n := gitAt(t, rv.Path, "rev-list", "--count", "HEAD"); n != "2" || rv.UpgradeRequested {
+		t.Errorf("after the upgrade: %s commits, requested=%v", n, rv.UpgradeRequested)
+	}
+	if sc, err := gitengine.ReadSidecar(rv.Path); err != nil || sc.History != domain.HistoryFull {
+		t.Errorf("sidecar %+v %v", sc, err)
+	}
+	if !hasActivity(t, s, "fullHistory") {
+		t.Error("the upgrade isn't in Activity")
+	}
 }

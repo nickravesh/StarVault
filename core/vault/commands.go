@@ -167,7 +167,7 @@ func (s *Service) SwitchToGitHubsVersion(ctx context.Context, id int64) *domain.
 		if err != nil {
 			return domain.Internal(err)
 		}
-		v.rewriteSidecar(rv.Path, index.Work{GitHubID: rv.GitHubID, FullName: rv.FullName, History: rv.History}, fr)
+		v.rewriteSidecar(rv.Path, index.Work{RepoID: rv.ID, GitHubID: rv.GitHubID, FullName: rv.FullName, History: rv.History}, fr)
 		s.changed(rev, id)
 		return nil
 	})
@@ -223,7 +223,7 @@ func (s *Service) MoveFolder(ctx context.Context, id int64) *domain.Problem {
 			return domain.Internal(err)
 		}
 		_ = os.Remove(filepath.Dir(rv.Path)) // the old owner folder, if now empty
-		v.rewriteSidecar(to, index.Work{GitHubID: rv.GitHubID, FullName: rv.FullName, History: rv.History}, gitengine.FolderResult{})
+		v.rewriteSidecar(to, index.Work{RepoID: rv.ID, GitHubID: rv.GitHubID, FullName: rv.FullName, History: rv.History}, gitengine.FolderResult{})
 		v.activity("folderMoved", id, 0, map[string]any{"from": rv.Folder, "to": folder})
 		s.changed(rev, id)
 		return nil

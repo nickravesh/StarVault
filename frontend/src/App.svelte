@@ -13,6 +13,24 @@
   let vault = $state<VaultInfo | null>(null);
   let firstRun = $state(false);
   let problem = $state<Problem | null>(null);
+  // Bumped when the vault is opened again (Rebuild index, Use existing
+  // vault folder), so the library starts afresh.
+  let generation = $state(0);
+
+  function reopened(v: VaultInfo) {
+    vault = v;
+    generation++;
+    screen = "library";
+  }
+
+  async function rebuild() {
+    try {
+      reopened(await VS.RebuildIndex());
+    } catch (e) {
+      problem = asProblem(e);
+      screen = "problem";
+    }
+  }
 
   async function boot() {
     try {
@@ -43,7 +61,9 @@
     }}
   />
 {:else if screen === "library" && vault}
-  <Library {vault} {firstRun} />
+  {#key generation}
+    <Library {vault} {firstRun} onreopen={reopened} />
+  {/key}
 {:else if screen === "problem" && problem}
-  <VaultProblem {problem} onretry={boot} onchoose={() => (screen = "welcome")} />
+  <VaultProblem {problem} onretry={boot} onrebuild={rebuild} onchoose={() => (screen = "welcome")} />
 {/if}

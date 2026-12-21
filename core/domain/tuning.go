@@ -99,6 +99,9 @@ const (
 	// runs (system design §3.7).
 	DiskWatchEvery = 2 * time.Second
 
+	// SnapshotEvery is how often the vault's copy of the index is written
+	// (and always on quit), so another computer can rebuild it.
+	SnapshotEvery = 24 * time.Hour
 	// RemovedKeep is how long a removed repo stays in the vault's Removed
 	// area before it goes to the system Trash (system design §3.9).
 	RemovedKeep = 30 * 24 * time.Hour

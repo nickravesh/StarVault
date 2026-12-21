@@ -181,6 +181,20 @@ func (s *VaultService) OpenLastVault(ctx context.Context) (vault.VaultInfo, erro
 	return v, fail(prob)
 }
 
+// RebuildIndex builds the vault's index again from the vault folder (Help →
+// Rebuild Index…, or when the index is damaged).
+func (s *VaultService) RebuildIndex(ctx context.Context) (vault.VaultInfo, error) {
+	v, prob := s.svc.RebuildIndex(ctx)
+	return v, fail(prob)
+}
+
+// UseVault closes this vault and opens another existing one (Settings →
+// Vault → Use existing vault folder…).
+func (s *VaultService) UseVault(ctx context.Context, path string) (vault.VaultInfo, error) {
+	v, prob := s.svc.UseVault(ctx, path)
+	return v, fail(prob)
+}
+
 // Summary returns the summary line and sidebar facts.
 func (s *VaultService) Summary(ctx context.Context) (vault.Summary, error) {
 	sum, prob := s.svc.Summary(ctx)

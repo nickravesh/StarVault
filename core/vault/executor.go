@@ -93,7 +93,9 @@ func (v *openVault) place(ctx context.Context, w index.Work, staging string, cr 
 		return domain.NewProblem(domain.CodeGitFailed, domain.ScopeRepo, "StarVault couldn't make a folder for this repo.", err.Error())
 	}
 	now := v.s.cfg.Now()
-	sc := gitengine.Sidecar{GitHubID: w.GitHubID, FullName: w.FullName, History: w.History, KeptAt: now.UTC(), Head: cr.Head, Branch: cr.DefaultBranch}
+	sc := gitengine.Sidecar{GitHubID: w.GitHubID, FullName: w.FullName, History: w.History, KeptAt: now.UTC(), UpdatedAt: now.UTC(),
+		Head: cr.Head, Branch: cr.DefaultBranch}
+	sc.Stars, _ = v.db.StarsOf(ctx, w.RepoID)
 	if err := gitengine.WriteSidecar(staging, sc); err != nil {
 		return domain.Internal(err)
 	}
@@ -265,9 +267,12 @@ func (v *openVault) rewriteSidecar(dir string, w index.Work, fr gitengine.Folder
 	if err != nil {
 		sc = gitengine.Sidecar{GitHubID: w.GitHubID, KeptAt: v.s.cfg.Now().UTC()}
 	}
-	sc.FullName, sc.History = w.FullName, w.History
+	sc.FullName, sc.History, sc.UpdatedAt = w.FullName, w.History, v.s.cfg.Now().UTC()
 	if fr.Head != "" {
 		sc.Head, sc.Branch = fr.Head, fr.Branch
+	}
+	if stars, err := v.db.StarsOf(context.Background(), w.RepoID); err == nil {
+		sc.Stars = stars
 	}
 	_ = gitengine.WriteSidecar(dir, sc)
 }

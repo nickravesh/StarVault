@@ -103,6 +103,7 @@ func (v *openVault) pass() {
 		// Bookkeeping that needs no network runs even while paused.
 		v.checkFolders()
 		v.trashOld(now)
+		v.snapshot(false)
 	}
 	if v.paused(now) {
 		return

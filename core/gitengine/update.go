@@ -76,6 +76,8 @@ type PreservedRef struct {
 	OriginalRef  string `json:"originalRef"`
 	PreservedRef string `json:"preservedRef"`
 	Commit       string `json:"commit"`
+	// At is when it was preserved, read back from the ref's name.
+	At time.Time `json:"at,omitzero"`
 }
 
 // FolderResult says what the working folder shows after an update.
@@ -288,6 +290,42 @@ func preservedName(kind string, now time.Time, sha, ref string) string {
 		short = short[:7]
 	}
 	return refPreserved + kind + "/" + now.UTC().Format("20060102T150405Z") + "-" + short + "/" + strings.TrimPrefix(ref, "refs/")
+}
+
+// Preserved lists the preserved versions a copy holds, from its refs, so a
+// rebuilt index knows them (system design §3.3). A ref whose name doesn't
+// follow preservedName is skipped.
+func (e *Engine) Preserved(ctx context.Context, dir string) ([]PreservedRef, error) {
+	refs, err := e.refsUnder(ctx, dir, refPreserved)
+	if err != nil {
+		return nil, classifyAs(err, "update")
+	}
+	var out []PreservedRef
+	for name, r := range refs {
+		if p, ok := parsePreserved(name, r.sha); ok {
+			out = append(out, p)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].PreservedRef < out[j].PreservedRef })
+	return out, nil
+}
+
+// parsePreserved reads a name made by preservedName.
+func parsePreserved(name, sha string) (PreservedRef, bool) {
+	rest, ok := strings.CutPrefix(name, refPreserved)
+	if !ok {
+		return PreservedRef{}, false
+	}
+	parts := strings.SplitN(rest, "/", 3)
+	if len(parts) != 3 {
+		return PreservedRef{}, false
+	}
+	stamp, _, _ := strings.Cut(parts[1], "-")
+	at, err := time.Parse("20060102T150405Z", stamp)
+	if err != nil {
+		return PreservedRef{}, false
+	}
+	return PreservedRef{Kind: parts[0], OriginalRef: "refs/" + parts[2], PreservedRef: name, Commit: sha, At: at}, true
 }
 
 // promote compares the scratch namespace with the authoritative refs and

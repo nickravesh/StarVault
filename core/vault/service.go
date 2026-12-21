@@ -34,6 +34,7 @@ type Git interface {
 	Update(ctx context.Context, req gitengine.UpdateRequest) (gitengine.UpdateResult, error)
 	SwitchToUpstream(ctx context.Context, dir, defaultBranch string) (gitengine.FolderResult, error)
 	PreserveGone(ctx context.Context, dir, defaultBranch string, now time.Time) ([]gitengine.PreservedRef, error)
+	Preserved(ctx context.Context, dir string) ([]gitengine.PreservedRef, error)
 	FolderFacts(ctx context.Context, dir string) (head, branch string, at time.Time, lfs bool, submodules int)
 }
 

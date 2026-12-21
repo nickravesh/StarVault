@@ -363,12 +363,9 @@ func (s *Service) openAt(ctx context.Context, path string, add *domain.Profile) 
 	if vf.Format > vaultFormat {
 		return VaultInfo{}, domain.NewProblem(domain.CodeVaultNewer, domain.ScopeVault, "This vault was used by a newer StarVault. Update the app to open it.", fmt.Sprintf("format %d", vf.Format))
 	}
-	db, err := index.Open(s.indexFor(vf.ID))
-	if errors.Is(err, index.ErrNewerFormat) {
-		return VaultInfo{}, domain.NewProblem(domain.CodeVaultNewer, domain.ScopeVault, "This vault was used by a newer StarVault. Update the app to open it.", err.Error())
-	}
-	if err != nil {
-		return VaultInfo{}, domain.Internal(err)
+	db, fresh, prob := s.openIndex(path, vf.ID)
+	if prob != nil {
+		return VaultInfo{}, prob
 	}
 	now := s.cfg.Now()
 	// The vault folder is the record of its sources; a fresh index (a new
@@ -389,8 +386,20 @@ func (s *Service) openAt(ctx context.Context, path string, add *domain.Profile) 
 			return VaultInfo{}, domain.Internal(err)
 		}
 	}
+	// A vault new to this index (another computer's, or a rebuild) is
+	// learned from its folders: the copies decide what exists.
+	var found int
+	if fresh {
+		found = adoptFolders(ctx, db, path, now)
+	}
 	// Whatever was running when StarVault stopped is recomputed from facts.
 	if _, err := db.ClearOperations(ctx); err != nil {
+		db.Close()
+		return VaultInfo{}, domain.Internal(err)
+	}
+	elsewhere := vf.LastUsed
+	vf.LastUsed = &lastUsed{Machine: machineName(), At: now.UTC()}
+	if err := writeVaultFile(path, vf); err != nil {
 		db.Close()
 		return VaultInfo{}, domain.Internal(err)
 	}
@@ -400,11 +409,23 @@ func (s *Service) openAt(ctx context.Context, path string, add *domain.Profile) 
 	_ = s.updateSettings(func(st *settings) { st.LastVault, st.LastVaultID = path, vf.ID })
 	gap := notePausedWhileQuit(ctx, db, now, s.cfg.ListEvery)
 	info, prob := s.start(ctx, path, vf, db)
-	if prob == nil && gap != nil {
-		if v, _ := s.vault(); v != nil {
+	if prob != nil {
+		return info, prob
+	}
+	if v, _ := s.vault(); v != nil {
+		if gap != nil {
 			v.mu.Lock()
 			v.quitGap = gap
 			v.mu.Unlock()
+		}
+		if fresh {
+			v.wg.Add(1)
+			go v.learnCopies()
+			args := map[string]any{"found": found}
+			if elsewhere != nil && elsewhere.Machine != "" && elsewhere.Machine != machineName() {
+				args["machine"], args["at"] = elsewhere.Machine, elsewhere.At
+			}
+			v.activity("vaultOpened", 0, 0, args)
 		}
 	}
 	return info, prob
@@ -498,6 +519,7 @@ func (v *openVault) close() error {
 	v.cancel()
 	v.wg.Wait()
 	_ = v.db.SetMeta(context.Background(), "last_running_at", v.s.cfg.Now().UTC().Format(time.RFC3339))
+	v.snapshot(true)
 	return v.db.Close()
 }
 

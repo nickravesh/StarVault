@@ -1,7 +1,7 @@
 // Activity sentences (spec §2): one plain line per event, grouped by day.
 // The Go side stores a kind and a little data; the words live here.
 import type { ActivityEntry } from "$bindings/starvault/core/index/models";
-import { bytes, count, parseTime, plural } from "./format";
+import { bytes, count, date, parseTime, plural } from "./format";
 
 export type Line = {
   id: number;
@@ -97,6 +97,16 @@ export function line(e: ActivityEntry): Line {
       return l("", `: its folder moved to ${str(d.to)}`);
     case "folderMissing":
       return l("", "'s folder was deleted outside StarVault. It's in Removed; Restore downloads it again.");
+    case "vaultOpened": {
+      // A vault this computer's index didn't know: another computer's, or
+      // after Rebuild index.
+      const found = num(d.found);
+      const machine = str(d.machine);
+      const where = machine ? `Opened a vault last used on ${machine} on ${date(str(d.at), Date.now())}` : "Opened the vault";
+      return l(found > 0 ? `${where}; found ${count(found)} ${plural(found, "repo", "repos")} in its folder` : where, "", undefined);
+    }
+    case "indexRebuilt":
+      return l("Rebuilt the index from the vault folder", "", undefined);
     case "spaceLimit":
       return l(num(d.bytes) > 0 ? `Set the vault's space limit to ${bytes(num(d.bytes))}` : "Removed the vault's space limit", "", undefined);
     case "fullHistory":

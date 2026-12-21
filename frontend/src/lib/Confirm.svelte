@@ -9,8 +9,10 @@
     confirm: string;
     onconfirm: () => void;
     onclose: () => void;
+    // A question about something that changes nothing for good isn't red.
+    destructive?: boolean;
   };
-  let { sentence, confirm, onconfirm, onclose }: Props = $props();
+  let { sentence, confirm, onconfirm, onclose, destructive = true }: Props = $props();
 
   let dialog = $state<HTMLDialogElement | null>(null);
   let cancelButton = $state<HTMLElement | null>(null);
@@ -36,7 +38,7 @@
     <Button bind:ref={cancelButton} size="sm" variant="outline" onclick={() => dialog?.close()}>Cancel</Button>
     <Button
       size="sm"
-      variant="destructive"
+      variant={destructive ? "destructive" : "default"}
       onclick={() => {
         confirmed = true;
         dialog?.close();

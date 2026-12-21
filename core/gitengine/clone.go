@@ -307,14 +307,17 @@ func classifyAs(err error, what string) error {
 // Sidecar is the per-repo metadata StarVault keeps inside .git, so a vault
 // can be understood without its index (system design §3.3).
 type Sidecar struct {
-	Format    int            `json:"format"`
-	GitHubID  int64          `json:"githubId"`
-	FullName  string         `json:"fullName"`
-	History   domain.History `json:"history"`
-	KeptAt    time.Time      `json:"keptAt"`
-	Head      string         `json:"head,omitempty"`
-	Branch    string         `json:"defaultBranch,omitempty"`
-	StarredBy []string       `json:"starredBy,omitempty"`
+	Format   int            `json:"format"`
+	GitHubID int64          `json:"githubId"`
+	FullName string         `json:"fullName"`
+	History  domain.History `json:"history"`
+	KeptAt   time.Time      `json:"keptAt"`
+	Head     string         `json:"head,omitempty"`
+	Branch   string         `json:"defaultBranch,omitempty"`
+	// UpdatedAt is when StarVault last changed the copy; when two records
+	// of a repo disagree, the newer one wins.
+	UpdatedAt time.Time     `json:"updatedAt,omitzero"`
+	Stars     []domain.Star `json:"stars,omitempty"`
 }
 
 // WriteSidecar writes .git/starvault/meta.json in a repo folder.
@@ -328,11 +331,31 @@ func WriteSidecar(dir string, s Sidecar) error {
 	if err != nil {
 		return err
 	}
-	tmp := filepath.Join(p, "meta.json.tmp")
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+	// A temporary file of its own, so two writers never mix their bytes;
+	// the last rename wins whole.
+	f, err := os.CreateTemp(p, "meta-*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, filepath.Join(p, "meta.json"))
+	tmp := f.Name()
+	if _, err := f.Write(b); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if err := os.Chmod(tmp, 0o644); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, filepath.Join(p, "meta.json")); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 // ReadSidecar reads a repo folder's .git/starvault/meta.json. A folder that

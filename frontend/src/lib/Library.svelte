@@ -27,7 +27,8 @@
   import type { Progress, RepoView, Summary, VaultInfo } from "$bindings/starvault/core/vault/models";
   import type { Opener } from "$bindings/starvault/core/platform/models";
 
-  let { vault, firstRun }: { vault: VaultInfo; firstRun: boolean } = $props();
+  type Props = { vault: VaultInfo; firstRun: boolean; onreopen: (v: VaultInfo) => void };
+  let { vault, firstRun, onreopen }: Props = $props();
 
   let summary = $state<Summary | null>(null);
   let revision = $state(0);
@@ -54,7 +55,7 @@
   let undoTimer: ReturnType<typeof setTimeout> | undefined;
   // A question before something that can't be undone or may lose the only
   // copy of something.
-  let asking = $state<{ sentence: string; confirm: string; run: () => void } | null>(null);
+  let asking = $state<{ sentence: string; confirm: string; run: () => void; destructive?: boolean } | null>(null);
   let settingsOpen = $state(false);
   let pauseMenu = $state(false);
   let pauseArea = $state<HTMLElement | null>(null);
@@ -266,7 +267,22 @@
       case "updateAll":
         act(() => VS.UpdateNow([]));
         return;
+      case "rebuildIndex":
+        settingsOpen = false;
+        askRebuild();
+        return;
     }
+  }
+
+  // askRebuild asks before Rebuild index (Help → Rebuild Index…).
+  function askRebuild() {
+    asking = {
+      sentence:
+        "Rebuild the index? StarVault reads every repo's folder in the vault again. Nothing in the vault changes, and the old index is kept aside.",
+      confirm: "Rebuild",
+      destructive: false,
+      run: () => act(async () => onreopen(await VS.RebuildIndex())),
+    };
   }
 
   function runAction(a: Action) {
@@ -619,11 +635,24 @@
 </div>
 
 {#if settingsOpen}
-  <SettingsDialog onclose={() => (settingsOpen = false)} />
+  <SettingsDialog
+    onclose={() => (settingsOpen = false)}
+    {onreopen}
+    onrebuild={() => {
+      settingsOpen = false;
+      askRebuild();
+    }}
+  />
 {/if}
 {#if asking}
   {@const a = asking}
-  <Confirm sentence={a.sentence} confirm={a.confirm} onconfirm={a.run} onclose={() => (asking = null)} />
+  <Confirm
+    sentence={a.sentence}
+    confirm={a.confirm}
+    destructive={a.destructive ?? true}
+    onconfirm={a.run}
+    onclose={() => (asking = null)}
+  />
 {/if}
 
 <style>

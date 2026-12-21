@@ -33,10 +33,13 @@ const (
 	CodeVaultExists   = "vault.exists"
 	CodeVaultMissing  = "vault.missing"
 	CodeVaultNewer    = "vault.newerFormat"
-	CodeNoVault       = "vault.none"
-	CodeRepoNotFound  = "repo.notFound"
-	CodeOpenFailed    = "open.failed"
-	CodeInternal      = "internal"
+	// CodeIndexCorrupt means this computer's index of the vault is damaged;
+	// Rebuild index makes a new one from the vault folder.
+	CodeIndexCorrupt = "index.corrupt"
+	CodeNoVault      = "vault.none"
+	CodeRepoNotFound = "repo.notFound"
+	CodeOpenFailed   = "open.failed"
+	CodeInternal     = "internal"
 )
 
 // Scope says what a problem is about.

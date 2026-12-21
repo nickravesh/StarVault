@@ -650,3 +650,16 @@ func TestUpdateGoneUpstream(t *testing.T) {
 		t.Fatal("nothing lost")
 	}
 }
+
+// parsePreserved reads back what preservedName wrote.
+func TestParsePreserved(t *testing.T) {
+	at := time.Date(2026, 12, 17, 9, 1, 0, 0, time.UTC)
+	name := preservedName("deletedRef", at, "0123456789abcdef", "refs/heads/feature/x")
+	p, ok := parsePreserved(name, "0123456789abcdef")
+	if !ok || p.Kind != "deletedRef" || p.OriginalRef != "refs/heads/feature/x" || !p.At.Equal(at) || p.Commit != "0123456789abcdef" {
+		t.Fatalf("%+v %v", p, ok)
+	}
+	if _, ok := parsePreserved("refs/starvault/preserved/odd", "x"); ok {
+		t.Error("a name not made by preservedName was read")
+	}
+}

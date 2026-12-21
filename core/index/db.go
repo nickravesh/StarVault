@@ -33,7 +33,8 @@ type DB struct {
 }
 
 // Open opens or creates the index at path and migrates it to the current
-// schema. It refuses an index written by a newer StarVault.
+// schema. It refuses an index written by a newer StarVault, and one that's
+// damaged (ErrCorrupt).
 func Open(path string) (*DB, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
@@ -46,6 +47,16 @@ func Open(path string) (*DB, error) {
 	w.SetMaxOpenConns(1)
 	if err := migrate(w); err != nil {
 		w.Close()
+		if corrupt(err) {
+			return nil, errors.Join(ErrCorrupt, err)
+		}
+		return nil, err
+	}
+	if err := quickCheck(w); err != nil {
+		w.Close()
+		if corrupt(err) && !errors.Is(err, ErrCorrupt) {
+			return nil, errors.Join(ErrCorrupt, err)
+		}
 		return nil, err
 	}
 	r, err := sql.Open("sqlite", dsn+"&_pragma=query_only(1)")

@@ -82,6 +82,9 @@ func (v *openVault) probe(p index.Probe) {
 		for _, src := range out.Unstarred {
 			v.activity("unstarred", p.RepoID, src, nil)
 		}
+		if len(out.Unstarred) > 0 {
+			v.refreshStars(p.RepoID)
+		}
 		if out.Back {
 			v.activity("back", p.RepoID, 0, nil)
 		}

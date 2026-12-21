@@ -8,7 +8,9 @@
   import { isMac } from "./platform";
   import type { Settings, SettingsPatch, VaultInfo } from "$bindings/starvault/core/vault/models";
 
-  let { onclose }: { onclose: () => void } = $props();
+  type Props = { onclose: () => void; onreopen: (v: VaultInfo) => void; onrebuild: () => void };
+  let { onclose, onreopen, onrebuild }: Props = $props();
+  let switching = $state(false);
 
   let dialog = $state<HTMLDialogElement | null>(null);
   let st = $state<Settings | null>(null);
@@ -45,6 +47,23 @@
     }
   }
 
+  // useOther closes this vault and opens another existing one.
+  async function useOther() {
+    error = "";
+    try {
+      const path = await VS.ChooseFolder(info?.path ?? "");
+      if (!path) return;
+      switching = true;
+      const v = await VS.UseVault(path);
+      dialog?.close();
+      onreopen(v);
+    } catch (e) {
+      error = asProblem(e).sentence;
+    } finally {
+      switching = false;
+    }
+  }
+
   onMount(() => {
     dialog?.showModal();
     loadInfo();
@@ -77,6 +96,10 @@
         <span class="text-muted-foreground">Folder</span>
         <span class="block break-all" data-selectable>{info.path}</span>
       </p>
+      <div class="flex flex-wrap gap-2">
+        <Button size="sm" variant="outline" disabled={switching} onclick={useOther}>Use existing vault folder…</Button>
+        <Button size="sm" variant="outline" onclick={onrebuild}>Rebuild index…</Button>
+      </div>
       <div>
         <label class="flex items-center gap-2">
           <input type="checkbox" checked={info.spaceLimit > 0} onchange={(e) => setLimit(e.currentTarget.checked)} />

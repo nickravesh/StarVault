@@ -1,6 +1,7 @@
 package index
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"time"
@@ -199,14 +200,15 @@ type PreservedVersion struct {
 }
 
 // AddPreserved records preserved versions outside an update, for example the
-// repoGone version made when a repo is confirmed gone.
+// repoGone version made when a repo is confirmed gone, or those a rebuild
+// finds in a copy. A version's own PreservedAt wins over now.
 func (db *DB) AddPreserved(ctx context.Context, repoID int64, pv []PreservedVersion, now time.Time) (int64, error) {
 	return db.write(ctx, func(tx *sql.Tx) (bool, error) {
 		for _, p := range pv {
 			if _, err := tx.ExecContext(ctx, `
 				INSERT INTO preserved_versions (repo_id, kind, original_ref, preserved_ref, commit_id, preserved_at)
 				VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (repo_id, preserved_ref) DO NOTHING`,
-				repoID, p.Kind, p.OriginalRef, p.PreservedRef, p.Commit, ts(now)); err != nil {
+				repoID, p.Kind, p.OriginalRef, p.PreservedRef, p.Commit, ts(cmp.Or(p.PreservedAt, now))); err != nil {
 				return false, err
 			}
 		}

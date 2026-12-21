@@ -72,6 +72,9 @@ func (sh *shell) appMenu() *application.Menu {
 	view.AddRole(application.ToggleFullscreen)
 
 	m.AddRole(application.WindowMenu)
+
+	help := m.AddSubmenu("Help")
+	help.Add("Rebuild Index…").OnClick(command("rebuildIndex"))
 	return m
 }
 

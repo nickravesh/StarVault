@@ -38,7 +38,14 @@ const (
 	CodeIndexCorrupt = "index.corrupt"
 	// CodeVaultInUse means StarVault on another computer has the vault open;
 	// this one shows the library read-only until it's free.
-	CodeVaultInUse   = "vault.inUse"
+	CodeVaultInUse = "vault.inUse"
+	// CodeVaultMoving refuses a change while Move vault copies.
+	CodeVaultMoving = "vault.moving"
+	// CodeVaultMoved means the folder opened is a vault that moved; Detail
+	// is where it is now.
+	CodeVaultMoved = "vault.moved"
+	// CodeMoveFailed means Move vault stopped; the vault stays where it was.
+	CodeMoveFailed   = "vault.moveFailed"
 	CodeNoVault      = "vault.none"
 	CodeRepoNotFound = "repo.notFound"
 	CodeOpenFailed   = "open.failed"

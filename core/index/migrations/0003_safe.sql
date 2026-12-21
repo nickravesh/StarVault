@@ -42,6 +42,7 @@ CREATE INDEX repos_removed ON repos (removed_at) WHERE removed_at IS NOT NULL;
 -- this computer and keyed by the vault's id, which a move doesn't change.
 CREATE TABLE vault_move (
   id          INTEGER PRIMARY KEY CHECK (id = 1),
+  source      TEXT NOT NULL,
   destination TEXT NOT NULL,
   state       TEXT NOT NULL CHECK (state IN ('copying', 'committing', 'cleaning')),
   started_at  TEXT NOT NULL

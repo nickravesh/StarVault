@@ -41,6 +41,8 @@ type Summary struct {
 	Mode   string `json:"mode"`
 	Holder string `json:"holder,omitempty"`
 	Drive  string `json:"drive,omitempty"`
+	// Move is set while Move vault runs.
+	Move *MoveProgress `json:"move,omitempty"`
 }
 
 // DiskState is the vault volume's space.
@@ -84,6 +86,10 @@ func (s *Service) Summary(ctx context.Context) (Summary, *domain.Problem) {
 		sum.CatchingUp = &g
 	}
 	sum.Mode, sum.Holder = v.mode, v.holder
+	if v.move != nil {
+		m := *v.move
+		sum.Move = &m
+	}
 	v.mu.Unlock()
 	if sum.Mode == modeMissing {
 		sum.Drive = vaultDrive(v.path)

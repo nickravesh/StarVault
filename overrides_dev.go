@@ -28,6 +28,9 @@ type devOverrides struct {
 	// timescale speeds up the hourly and daily schedules (60 makes an hour
 	// a minute), so they can be watched in a development run.
 	timescale float64
+	// moveCopy makes Move vault copy and verify even on the same volume
+	// (STARVAULT_MOVE_COPY=1), so the self-test covers the copy.
+	moveCopy bool
 }
 
 func overrides() devOverrides {
@@ -46,6 +49,7 @@ func overrides() devOverrides {
 		}
 		o.timescale = f
 	}
+	o.moveCopy = os.Getenv("STARVAULT_MOVE_COPY") == "1"
 	if o.githubAPI != "" || o.gitBase != "" || o.diskMargin > 0 || o.timescale > 1 {
 		log.Printf("development overrides: GitHub API %q, git base %q, disk margin %d bytes, timescale %g",
 			o.githubAPI, o.gitBase, o.diskMargin, o.timescale)
@@ -58,8 +62,10 @@ func overrides() devOverrides {
 // real ~/StarVault.
 func devVaultFolder() string { return os.Getenv("STARVAULT_VAULT_DIR") }
 
-// apply shortens the vault's schedules by the timescale.
+// apply shortens the vault's schedules by the timescale, and forces Move
+// vault's copy if asked.
 func (o devOverrides) apply(c *vault.Config) {
+	c.MoveCopy = o.moveCopy
 	if o.timescale <= 1 {
 		return
 	}

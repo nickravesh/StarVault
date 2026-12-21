@@ -105,6 +105,16 @@ export function line(e: ActivityEntry): Line {
       const where = machine ? `Opened a vault last used on ${machine} on ${date(str(d.at), Date.now())}` : "Opened the vault";
       return l(found > 0 ? `${where}; found ${count(found)} ${plural(found, "repo", "repos")} in its folder` : where, "", undefined);
     }
+    case "moveStarted":
+      return l(`Started moving the vault to ${str(d.to)}`, "", undefined);
+    case "vaultMoved":
+      return l(`Moved the vault from ${str(d.from)} to ${str(d.to)}`, "", undefined);
+    case "moveCancelled":
+      return l(`Cancelled moving the vault to ${str(d.to)}; it stays where it was`, "", undefined);
+    case "moveFailed":
+      return l(`Couldn't move the vault to ${str(d.to)}; it stays where it was`, "", undefined);
+    case "moveLeftovers":
+      return l(`Some files at ${str(d.from)} couldn't be deleted after the move; you can delete that folder`, "", undefined);
     case "indexRebuilt":
       return l("Rebuilt the index from the vault folder", "", undefined);
     case "spaceLimit":

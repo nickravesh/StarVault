@@ -10,6 +10,7 @@ export type Action = {
   settings?: boolean;
   largest?: boolean;
   emptyRemoved?: boolean;
+  cancelMove?: boolean;
 };
 export type Line = { text: string; actions?: Action[] };
 
@@ -35,6 +36,12 @@ export function summaryLine(s: Summary, samples: Sample[], now: number, firstRun
   const listing = s.listings.find((l) => !l.done);
   const checked = c.lastCheckedAt ? relTime(c.lastCheckedAt, now) : "";
 
+  // Move vault (spec §3.7) says how far it got.
+  if (s.move) {
+    if (s.move.finishing) return { text: `Finishing the move to ${s.move.dest}…` };
+    const of = s.move.total > 0 ? ` ${count(s.move.done)} of ${count(s.move.total)}` : "";
+    return { text: `Moving vault to ${s.move.dest}…${of}`, actions: [{ label: "Cancel", cancelMove: true }] };
+  }
   // A read-only vault (system design §3.9, spec §4) says so first.
   if (s.mode === "missing") {
     return {
@@ -58,6 +65,7 @@ export function summaryLine(s: Summary, samples: Sample[], now: number, firstRun
     // The disk guard (spec §4): what frees room.
     const actions: Action[] = [{ label: "Show largest", largest: true }];
     if (s.counts.removedBytes > 0) actions.push({ label: `Empty removed (${bytes(s.counts.removedBytes)})`, emptyRemoved: true });
+    actions.push({ label: "Move vault…", settings: true });
     return { text: s.problem.sentence, actions };
   }
   if (s.problem && s.problem.code !== "github.rateLimited") return { text: s.problem.sentence };

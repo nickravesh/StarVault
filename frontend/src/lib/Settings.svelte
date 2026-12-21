@@ -64,6 +64,23 @@
     }
   }
 
+  // moveVault moves the vault to a folder the user chooses; the summary
+  // line shows the progress.
+  async function moveVault() {
+    error = "";
+    try {
+      const path = await VS.ChooseFolder("");
+      if (!path) return;
+      switching = true;
+      await VS.MoveVault(path);
+      dialog?.close();
+    } catch (e) {
+      error = asProblem(e).sentence;
+    } finally {
+      switching = false;
+    }
+  }
+
   onMount(() => {
     dialog?.showModal();
     loadInfo();
@@ -97,6 +114,7 @@
         <span class="block break-all" data-selectable>{info.path}</span>
       </p>
       <div class="flex flex-wrap gap-2">
+        <Button size="sm" variant="outline" disabled={switching} onclick={moveVault}>Move vault…</Button>
         <Button size="sm" variant="outline" disabled={switching} onclick={useOther}>Use existing vault folder…</Button>
         <Button size="sm" variant="outline" onclick={onrebuild}>Rebuild index…</Button>
       </div>

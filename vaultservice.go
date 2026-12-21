@@ -188,6 +188,17 @@ func (s *VaultService) RebuildIndex(ctx context.Context) (vault.VaultInfo, error
 	return v, fail(prob)
 }
 
+// MoveVault moves the vault to an empty or new folder (Settings → Vault →
+// Move vault…). Across volumes it copies in the background.
+func (s *VaultService) MoveVault(ctx context.Context, path string) error {
+	return fail(s.svc.MoveVault(ctx, path))
+}
+
+// CancelMove stops a move that's still copying.
+func (s *VaultService) CancelMove(ctx context.Context) error {
+	return fail(s.svc.CancelMove(ctx))
+}
+
 // UseVault closes this vault and opens another existing one (Settings →
 // Vault → Use existing vault folder…).
 func (s *VaultService) UseVault(ctx context.Context, path string) (vault.VaultInfo, error) {

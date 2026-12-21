@@ -23,6 +23,16 @@
     screen = "library";
   }
 
+  // A vault that moved: open it where it is now.
+  async function openAt(path: string) {
+    try {
+      reopened(await VS.OpenVault(path));
+    } catch (e) {
+      problem = asProblem(e);
+      screen = "problem";
+    }
+  }
+
   async function rebuild() {
     try {
       reopened(await VS.RebuildIndex());
@@ -65,5 +75,5 @@
     <Library {vault} {firstRun} onreopen={reopened} />
   {/key}
 {:else if screen === "problem" && problem}
-  <VaultProblem {problem} onretry={boot} onrebuild={rebuild} onchoose={() => (screen = "welcome")} />
+  <VaultProblem {problem} onretry={boot} onrebuild={rebuild} onopen={openAt} onchoose={() => (screen = "welcome")} />
 {/if}

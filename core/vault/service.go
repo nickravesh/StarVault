@@ -35,6 +35,7 @@ type Git interface {
 	SwitchToUpstream(ctx context.Context, dir, defaultBranch string) (gitengine.FolderResult, error)
 	PreserveGone(ctx context.Context, dir, defaultBranch string, now time.Time) ([]gitengine.PreservedRef, error)
 	Preserved(ctx context.Context, dir string) ([]gitengine.PreservedRef, error)
+	Verify(ctx context.Context, dir string, full bool) (gitengine.VerifyResult, error)
 	FolderFacts(ctx context.Context, dir string) (head, branch string, at time.Time, lfs bool, submodules int)
 }
 
@@ -93,6 +94,12 @@ type Config struct {
 	OversizeMinBytes int64
 	// DiskWatchEvery is how often free space is checked during an operation.
 	DiskWatchEvery time.Duration
+	// MoveCopy makes Move vault copy and verify even on the same volume,
+	// so tests and the self-test cover the copy (development only).
+	MoveCopy bool
+	// moveStep, in tests, stops a move at a named step as if StarVault
+	// were killed there.
+	moveStep func(step string) bool
 	// Machine names this computer in the vault lock and in "Opened a vault
 	// last used on …"; tests give two Services different names.
 	Machine string

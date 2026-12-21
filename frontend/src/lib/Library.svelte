@@ -292,6 +292,7 @@
       setFilter("");
       sort = Sort.SortSize;
     } else if (a.emptyRemoved) emptyRemoved();
+    else if (a.cancelMove) act(() => VS.CancelMove());
     else if (a.filter) setFilter(a.filter);
   }
 

@@ -3,8 +3,14 @@
   import { Button } from "$lib/components/ui/button";
   import type { Problem } from "$bindings/starvault/core/domain/models";
 
-  type Props = { problem: Problem; onretry: () => void; onrebuild: () => void; onchoose: () => void };
-  let { problem, onretry, onrebuild, onchoose }: Props = $props();
+  type Props = {
+    problem: Problem;
+    onretry: () => void;
+    onrebuild: () => void;
+    onchoose: () => void;
+    onopen: (path: string) => void;
+  };
+  let { problem, onretry, onrebuild, onchoose, onopen }: Props = $props();
   let rebuilding = $state(false);
 </script>
 
@@ -19,6 +25,8 @@
           onrebuild();
         }}>{rebuilding ? "Rebuilding…" : "Rebuild index"}</Button
       >
+    {:else if problem.code === "vault.moved"}
+      <Button onclick={() => onopen(problem.detail)}>Open it there</Button>
     {:else if problem.code !== "vault.newerFormat"}
       <Button onclick={onretry}>Try again</Button>
     {/if}

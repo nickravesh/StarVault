@@ -27,6 +27,8 @@ import (
 const (
 	modeMissing         = "missing"
 	modeLockedElsewhere = "lockedElsewhere"
+	// modeMoving: Move vault is copying; repos stay readable where they are.
+	modeMoving = "moving"
 )
 
 // lockInfo is what the lock file says about its holder. At is zero once
@@ -142,6 +144,9 @@ func (v *openVault) writable() *domain.Problem {
 			fmt.Sprintf("This vault is in use by StarVault on %s.", holder), "")
 		p.Retry = domain.Retry{Kind: "auto"}
 		return p
+	case modeMoving:
+		return domain.NewProblem(domain.CodeVaultMoving, domain.ScopeVault,
+			"StarVault is moving the vault. This can wait until it's done.", "")
 	case modeMissing:
 		sentence := fmt.Sprintf("StarVault can't find your vault at %s.", v.path)
 		if d := vaultDrive(v.path); d != "" {
@@ -202,6 +207,8 @@ func (v *openVault) checkMode(now time.Time, slow bool) bool {
 	mode, last := v.mode, v.modeCheck
 	v.mu.Unlock()
 	switch mode {
+	case modeMoving:
+		return true // the move runs on its own
 	case "":
 		if !v.present() {
 			v.goMissing()
@@ -259,6 +266,12 @@ func (v *openVault) setMode(mode, holder string) {
 // let go.
 func (v *openVault) goMissing() {
 	v.mu.Lock()
+	if v.mode == modeMoving {
+		// A same-volume move renames the folder away on purpose; a copy
+		// that fails stops the move itself.
+		v.mu.Unlock()
+		return
+	}
 	cancels := make([]context.CancelFunc, 0, len(v.active))
 	for _, j := range v.active {
 		cancels = append(cancels, j.cancel)

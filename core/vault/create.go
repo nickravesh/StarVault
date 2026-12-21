@@ -130,6 +130,10 @@ type openVault struct {
 	mode      string
 	holder    string
 	modeCheck time.Time
+	// move is a Move vault in progress; moveCancel and moveDone stop it.
+	move       *MoveProgress
+	moveCancel context.CancelFunc
+	moveDone   chan struct{}
 	// quitGap is set while catching up after StarVault wasn't running.
 	quitGap  *QuitGap
 	caughtUp bool // a star list was read since opening
@@ -394,6 +398,11 @@ func (s *Service) openAt(ctx context.Context, path string, add *domain.Profile) 
 	if vf.Format > vaultFormat {
 		return VaultInfo{}, domain.NewProblem(domain.CodeVaultNewer, domain.ScopeVault, "This vault was used by a newer StarVault. Update the app to open it.", fmt.Sprintf("format %d", vf.Format))
 	}
+	if vf.MovedTo != "" {
+		p := domain.NewProblem(domain.CodeVaultMoved, domain.ScopeVault, fmt.Sprintf("This vault moved to %s.", vf.MovedTo), vf.MovedTo)
+		p.Actions = []string{"openMoved", "chooseAnother"}
+		return VaultInfo{}, p
+	}
 	// Nothing in the vault folder is written until its lock is ours: in
 	// use elsewhere, the library opens read-only.
 	lock, holder, err := s.takeLock(path)
@@ -462,6 +471,12 @@ func (s *Service) openAt(ctx context.Context, path string, add *domain.Profile) 
 	if holder != nil {
 		mode, held = modeLockedElsewhere, holder.Machine
 	}
+	// A move in progress carries on: copying or committing from here, or
+	// cleaning up from its destination.
+	move, moving, _ := db.MoveInProgress(ctx)
+	if lock != nil && moving && filepath.Clean(move.Source) == filepath.Clean(path) {
+		mode = modeMoving
+	}
 	info, prob := s.start(ctx, path, vf, db, lock, mode, held)
 	if prob != nil {
 		if lock != nil {
@@ -474,6 +489,17 @@ func (s *Service) openAt(ctx context.Context, path string, add *domain.Profile) 
 			v.mu.Lock()
 			v.quitGap = gap
 			v.mu.Unlock()
+		}
+		if lock != nil && moving {
+			if mode == modeMoving {
+				v.mu.Lock()
+				v.move = &MoveProgress{Dest: move.Destination, Finishing: move.State != index.MoveCopying}
+				v.mu.Unlock()
+				v.startMover()
+			} else if filepath.Clean(move.Destination) == filepath.Clean(path) {
+				v.wg.Add(1)
+				go v.finishMove(move)
+			}
 		}
 		if fresh {
 			v.wg.Add(1)

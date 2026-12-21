@@ -32,6 +32,19 @@ type vaultFile struct {
 		FullHistoryMaxKB int64 `json:"fullHistoryMaxKb"`
 		CurrentOnlyMaxKB int64 `json:"currentOnlyMaxKb"`
 	} `json:"thresholds"`
+	// SpaceLimitBytes caps the vault's size; 0 means no limit (spec §3.1).
+	SpaceLimitBytes int64 `json:"spaceLimitBytes,omitempty"`
+	// LastUsed says which computer used the vault last, for "Opened a vault
+	// last used on …" (system design §3.3).
+	LastUsed *lastUsed `json:"lastUsed,omitempty"`
+	// MovedTo is set in the old folder once a move has committed, so the
+	// two copies can never both act as the vault (system design §3.9).
+	MovedTo string `json:"movedTo,omitempty"`
+}
+
+type lastUsed struct {
+	Machine string    `json:"machine"`
+	At      time.Time `json:"at"`
 }
 
 type fileSource struct {
@@ -43,6 +56,9 @@ type fileSource struct {
 // settings is StarVault's own small settings file, in the data folder.
 type settings struct {
 	LastVault string `json:"lastVault"`
+	// LastVaultID is the last vault's id, so its library can be shown from
+	// the index while its drive isn't connected (spec §4).
+	LastVaultID string `json:"lastVaultId,omitempty"`
 	// KeepRunning is nil until the first-close sheet is answered: true keeps
 	// updating from the tray, false quits when the window closes.
 	KeepRunning  *bool `json:"keepRunning,omitempty"`
@@ -267,7 +283,7 @@ func (s *Service) CreateVault(ctx context.Context, path, login string) (VaultInf
 	if complete {
 		_, _ = db.MarkListingComplete(ctx, src.ID, now)
 	}
-	if err := s.updateSettings(func(st *settings) { st.LastVault = clean }); err != nil {
+	if err := s.updateSettings(func(st *settings) { st.LastVault, st.LastVaultID = clean, vf.ID }); err != nil {
 		db.Close()
 		return VaultInfo{}, domain.Internal(err)
 	}
@@ -363,7 +379,7 @@ func (s *Service) openAt(ctx context.Context, path string, add *domain.Profile) 
 	// Disk holds are retried once per launch.
 	_, _, _ = db.ReleaseHolds(ctx, domain.HoldDisk)
 	sweepStaging(path)
-	_ = s.updateSettings(func(st *settings) { st.LastVault = path })
+	_ = s.updateSettings(func(st *settings) { st.LastVault, st.LastVaultID = path, vf.ID })
 	gap := notePausedWhileQuit(ctx, db, now, s.cfg.ListEvery)
 	info, prob := s.start(ctx, path, vf, db)
 	if prob == nil && gap != nil {

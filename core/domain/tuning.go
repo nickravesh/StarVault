@@ -84,6 +84,39 @@ const (
 	// TokenOfferStars is the star count above which the optional GitHub token
 	// is offered (ADR-008, G5).
 	TokenOfferStars = 1500
+
+	// OversizeFactor: a download whose files turn out more than this many
+	// times its estimate stops and waits for the user's OK (spec §3.3, S3).
+	OversizeFactor = 4.0
+
+	// SpaceLimitOfferFraction: the welcome screen offers a space limit when
+	// the estimate is more than this share of free space (spec §3.1).
+	SpaceLimitOfferFraction = 0.25
+
+	// DiskWatchEvery is how often free space is checked while an operation
+	// runs (system design §3.7).
+	DiskWatchEvery = 2 * time.Second
+
+	// RemovedKeep is how long a removed repo stays in the vault's Removed
+	// area before it goes to the system Trash (system design §3.9).
+	RemovedKeep = 30 * 24 * time.Hour
+
+	// VerifyEvery (± VerifyJitter) is how often each copy's connectivity is
+	// checked; every VerifyFullEvery the check is a full one. RepackEvery is
+	// how often an idle copy is repacked (system design §3.6).
+	VerifyEvery     = 30 * 24 * time.Hour
+	VerifyJitter    = 3 * 24 * time.Hour
+	VerifyFullEvery = 90 * 24 * time.Hour
+	RepackEvery     = 7 * 24 * time.Hour
+
+	// LockHeartbeat is how often the vault lock is refreshed. Where the
+	// filesystem has no OS lock, a lock older than LockStaleAfter counts as
+	// abandoned (system design §3.9).
+	LockHeartbeat  = time.Minute
+	LockStaleAfter = 5 * time.Minute
+
+	// MissingPoll is how often a missing vault is looked for (spec §4).
+	MissingPoll = 5 * time.Second
 )
 
 // RetryBackoff is how long a failed repo waits before its next attempt:

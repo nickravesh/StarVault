@@ -25,7 +25,17 @@ const (
 	HoldSpaceLimit Hold = "spaceLimit" // the vault reached its space limit
 	HoldDisk       Hold = "disk"       // it would cut into the disk margin
 	HoldRunaway    Hold = "runaway"    // rewrites too much, too often (phase 2)
+	HoldOversized  Hold = "oversized"  // far larger than GitHub said (phase 3)
 )
+
+// AllHolds lists every hold, for tests that must cover each one.
+var AllHolds = []Hold{HoldNone, HoldSize, HoldSpaceLimit, HoldDisk, HoldRunaway, HoldOversized}
+
+// Allowable reports whether the user can let a repo past this hold (spec
+// §3.3). A disk hold can't be allowed: it ends only when there's room.
+func (h Hold) Allowable() bool {
+	return h == HoldSize || h == HoldOversized || h == HoldRunaway || h == HoldSpaceLimit
+}
 
 // Upstream is what StarVault last confirmed about the repo on GitHub.
 type Upstream string

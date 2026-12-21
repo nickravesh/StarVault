@@ -436,12 +436,12 @@ func (db *DB) Counts(ctx context.Context, now time.Time) (Counts, error) {
 		SELECT
 			COALESCE(SUM(CASE WHEN r.last_updated_at IS NOT NULL THEN r.disk_bytes ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN r.last_updated_at IS NULL AND r.upstream = 'present'
-				AND NOT (r.hold <> '' AND (r.hold NOT IN ('size', 'runaway') OR r.allowed = '')) THEN `+sizeExpr+` ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN r.history = 'current' AND r.hold = '' THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN r.history = 'current' AND r.hold = '' THEN `+saved+` ELSE 0 END), 0),
+				AND `+notHeldSQL+` THEN `+sizeExpr+` ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN r.history = 'current' AND `+notHeldSQL+` THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN r.history = 'current' AND `+notHeldSQL+` THEN `+saved+` ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN `+unstarredSQL+` THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN r.last_updated_at IS NULL AND r.upstream = 'present'
-				AND NOT (r.hold <> '' AND (r.hold NOT IN ('size', 'runaway') OR r.allowed = '')) THEN 1 ELSE 0 END), 0)
+				AND `+notHeldSQL+` THEN 1 ELSE 0 END), 0)
 		FROM repos r WHERE r.removed_at IS NULL`).Scan(&c.KeptBytes, &c.RemainingBytes, &c.CurrentOnly, &c.CurrentOnlySavedBytes, &c.Unstarred, &c.ToDownload)
 	if err != nil {
 		return c, err

@@ -110,7 +110,7 @@ func TestStatusSQLMatchesDerive(t *testing.T) {
 	var combos []combo
 	upstreams := []domain.Upstream{domain.UpstreamPresent, domain.UpstreamGone, domain.UpstreamBlocked, domain.UpstreamUnknown}
 	problems := []time.Time{{}, now.Add(-2 * time.Hour), now.Add(-30 * time.Hour)}
-	holds := []domain.Hold{domain.HoldNone, domain.HoldSize, domain.HoldDisk, domain.HoldSpaceLimit, domain.HoldRunaway}
+	holds := domain.AllHolds
 	allowed := []domain.History{"", domain.HistoryFull}
 	id := int64(0)
 	for _, u := range upstreams {
@@ -145,8 +145,8 @@ func TestStatusSQLMatchesDerive(t *testing.T) {
 			}
 		}
 	}
-	if len(combos) != 480 {
-		t.Fatalf("expected 480 combinations, got %d", len(combos))
+	if want := len(upstreams) * len(problems) * len(holds) * len(allowed) * 4; len(combos) != want {
+		t.Fatalf("expected %d combinations, got %d", want, len(combos))
 	}
 	p, err := db.ListRepos(ctx, ListRequest{Limit: 1000, Sort: SortName}, now)
 	if err != nil {

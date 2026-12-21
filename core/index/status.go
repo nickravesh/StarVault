@@ -6,6 +6,10 @@ import (
 	"starvault/core/domain"
 )
 
+// heldSQL mirrors domain.StatusFacts.Held for the repos table aliased as r:
+// the allowable holds are those domain.Hold.Allowable names.
+const heldSQL = `(r.hold <> '' AND (r.hold NOT IN ('size', 'oversized', 'runaway', 'spaceLimit') OR r.allowed = ''))`
+
 // statusSQL is the SQL mirror of domain.DeriveStatus, for the repos table
 // aliased as r. Its one parameter is the "Can't update" cutoff time
 // (now - domain.CantUpdateAfter). TestStatusSQLMatchesDerive checks the two
@@ -13,7 +17,7 @@ import (
 const statusSQL = `(CASE
   WHEN r.upstream IN ('gone', 'blocked') THEN 'gone'
   WHEN r.problem_code <> '' AND r.problem_since IS NOT NULL AND r.problem_since < ? THEN 'cantUpdate'
-  WHEN r.hold <> '' AND (r.hold NOT IN ('size', 'runaway') OR r.allowed = '') THEN 'needsOK'
+  WHEN ` + heldSQL + ` THEN 'needsOK'
   WHEN r.last_updated_at IS NULL OR EXISTS (SELECT 1 FROM operations o WHERE o.repo_id = r.id) THEN 'updating'
   ELSE 'safe'
 END)`

@@ -34,14 +34,14 @@ type StatusFacts struct {
 	Busy bool
 }
 
-// Held reports whether the repo is waiting for the user's OK. Holds about
-// size or runaway rewrites end when the user allows the repo; holds about
-// space end only when there's space again.
+// Held reports whether the repo is waiting for the user's OK. An allowable
+// hold (size, oversized, runaway, the space limit) ends when the user allows
+// the repo; a disk hold ends only when there's room again.
 func (f StatusFacts) Held() bool {
-	switch f.Hold {
-	case HoldNone:
+	switch {
+	case f.Hold == HoldNone:
 		return false
-	case HoldSize, HoldRunaway:
+	case f.Hold.Allowable():
 		return f.Allowed == ""
 	default:
 		return true

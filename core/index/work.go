@@ -39,7 +39,7 @@ type Download = Work
 // IsUpdate reports whether a copy already exists.
 func (w Work) IsUpdate() bool { return w.Folder != "" }
 
-const workCols = `r.id, r.github_id, r.full_name, CASE WHEN r.allowed <> '' THEN r.allowed ELSE r.history END,
+const workCols = `r.id, r.github_id, r.full_name, r.history,
 	r.upstream_size_kb, r.default_branch, r.upstream_pushed_at, r.archived, COALESCE(r.folder, ''), r.folder_head,
 	r.folder_branch, r.folder_state, r.attempts, r.problem_since, r.runaway_since, r.runaway_bytes, r.allowed <> ''`
 
@@ -70,7 +70,7 @@ func queryWork(ctx context.Context, q *sql.DB, query string, args ...any) ([]Wor
 }
 
 // notHeldSQL excludes repos waiting for the user's OK (mirrors StatusFacts.Held).
-const notHeldSQL = `NOT (r.hold <> '' AND (r.hold NOT IN ('size', 'runaway') OR r.allowed = ''))`
+const notHeldSQL = `NOT ` + heldSQL
 
 // eligibleSQL is what every piece of due work shares: not removed, not
 // frozen as gone, not held, not in flight and not waiting to retry.

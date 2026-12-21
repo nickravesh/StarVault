@@ -144,11 +144,12 @@ func (db *DB) VaultBytes(ctx context.Context) (int64, error) {
 	return n, err
 }
 
-// SmallestHeld returns the smallest repo held for the given reason, by
-// GitHub's size, and the history it would get; ok is false if none is.
+// SmallestHeld returns the smallest repo held for the given reason and not
+// yet allowed, by GitHub's size, and the history it would get; ok is false
+// if none is.
 func (db *DB) SmallestHeld(ctx context.Context, hold domain.Hold) (sizeKB int64, h domain.History, ok bool, err error) {
 	err = db.r.QueryRowContext(ctx, `
-		SELECT upstream_size_kb, history FROM repos WHERE hold = ? AND removed_at IS NULL
+		SELECT upstream_size_kb, history FROM repos WHERE hold = ? AND allowed = '' AND removed_at IS NULL
 		ORDER BY upstream_size_kb, id LIMIT 1`, string(hold)).Scan(&sizeKB, &h)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, "", false, nil

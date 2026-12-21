@@ -149,6 +149,18 @@
     return moveTo(cur < 0 ? Math.ceil(scrollTop / ROW) : cur + delta);
   }
 
+  /** neighbour is the loaded row after id, or before it if id is last, to
+   * keep a selection when id leaves the list (Remove). */
+  export function neighbour(id: number): number | null {
+    const i = indexOf(id);
+    if (i < 0) return null;
+    for (const j of [i + 1, i - 1]) {
+      const r = j >= 0 && j < total ? rowAt(j) : undefined;
+      if (r && r.id !== id) return r.id;
+    }
+    return null;
+  }
+
   /** pageRows is how many rows fit in the viewport. */
   export function pageRows(): number {
     return Math.max(1, Math.floor(height / ROW) - 1);

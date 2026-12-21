@@ -236,6 +236,7 @@
           </p>
         {:else if limitOn}
           <div class="flex flex-col items-center gap-1">
+            <div class="flex items-center gap-2">
             <label class="flex items-center gap-2">
               Limit the vault to
               <input
@@ -246,8 +247,9 @@
                 bind:value={limitGB}
               />
               GB
-              <button type="button" class="text-link hover:underline" onclick={() => (limitOn = false)}>No limit</button>
             </label>
+            <button type="button" class="text-link hover:underline" onclick={() => (limitOn = false)}>No limit</button>
+            </div>
             <span class="text-muted-foreground">Once it's reached, new repos wait for your OK. You can change it in Settings.</span>
           </div>
         {/if}

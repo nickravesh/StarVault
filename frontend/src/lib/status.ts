@@ -57,6 +57,9 @@ export function sentence(r: RepoView, p: Progress | undefined, now: number, free
       if (r.hold === Hold.HoldOversized) {
         return `Much larger than GitHub reported: its files alone are about ${bytes(r.heldBytes)}, so StarVault waits for your OK.${room}`;
       }
+      if (r.hold === Hold.HoldSpaceLimit) {
+        return `It would take your vault past its space limit, so it waits for your OK. About ${bytes(r.estimates.fullBytes)} with full history.${room}`;
+      }
       return `About ${bytes(r.estimates.fullBytes)} with full history.${room}`;
     case Status.StatusCantUpdate:
       return `Since ${date(r.problemSince, now)}: ${r.problemSentence || "the download keeps failing."} StarVault tries again ${when(r.nextAttemptAt, now)}.`;

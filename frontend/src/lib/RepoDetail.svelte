@@ -124,10 +124,10 @@
       <Button size="sm" variant="outline" class="mt-1.5" onclick={() => onallow(repo.history)}>Keep updating</Button>
     {:else if allowable}
       <div class="mt-1.5 flex flex-col items-start gap-1.5">
-        <Button size="sm" variant="outline" onclick={() => onallow(History.HistoryFull)}>
+        <Button size="sm" variant="outline" class="h-auto max-w-full py-1.5 whitespace-normal" onclick={() => onallow(History.HistoryFull)}>
           Download full history (≈{bytes(repo.estimates.fullBytes)})
         </Button>
-        <Button size="sm" variant="outline" onclick={() => onallow(History.HistoryCurrent)}>
+        <Button size="sm" variant="outline" class="h-auto max-w-full py-1.5 whitespace-normal" onclick={() => onallow(History.HistoryCurrent)}>
           Download current version only (≈{bytes(repo.estimates.currentBytes)})
         </Button>
       </div>

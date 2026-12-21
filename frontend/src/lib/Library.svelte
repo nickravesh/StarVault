@@ -185,12 +185,17 @@
   // first; the others don't, because Undo brings them back.
   async function remove(ids: number[], confirmed = false) {
     actionProblem = null;
+    // The selection moves to the next repo, as in a file manager.
+    const next = selectedId !== null && ids.includes(selectedId) ? (list?.neighbour(selectedId) ?? null) : null;
     try {
       const res = await VS.Remove(ids, confirmed);
       if (res.removed.length === 0) return;
       if (selectedId !== null && res.removed.includes(selectedId)) {
-        selectedId = null;
-        selected = null;
+        if (next !== null && !res.removed.includes(next)) select(next);
+        else {
+          selectedId = null;
+          selected = null;
+        }
       }
       const text = res.removed.length === 1 ? `Removed ${res.names[0]}.` : `Removed ${plural(res.removed.length, "repo", "repos")}.`;
       undo = { ids: res.removed, text };

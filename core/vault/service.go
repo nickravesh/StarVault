@@ -92,6 +92,10 @@ type Config struct {
 	OversizeMinBytes int64
 	// DiskWatchEvery is how often free space is checked during an operation.
 	DiskWatchEvery time.Duration
+	// RemovedKeep is how long ordinary removed repos stay in Removed before
+	// they go to the Trash, which Trash does (platform.Trash unless set).
+	RemovedKeep time.Duration
+	Trash       func(path string) error
 	// NotifyDelay is how long notifications wait to be combined.
 	NotifyDelay time.Duration
 }
@@ -139,6 +143,10 @@ func New(cfg Config) *Service {
 	def(&cfg.ProbeEvery, domain.GoneProbeEvery)
 	def(&cfg.NotifyDelay, 2*time.Second)
 	def(&cfg.DiskWatchEvery, domain.DiskWatchEvery)
+	def(&cfg.RemovedKeep, domain.RemovedKeep)
+	if cfg.Trash == nil {
+		cfg.Trash = platform.Trash
+	}
 	if cfg.RunawayMinBytes <= 0 {
 		cfg.RunawayMinBytes = domain.RunawayMinBytes
 	}

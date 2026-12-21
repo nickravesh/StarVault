@@ -315,6 +315,9 @@ type RepoDetail struct {
 	// UpgradeRequested is set while a current-only copy waits for, or is
 	// getting, its full history.
 	UpgradeRequested bool `json:"upgradeRequested"`
+	// RemovedAt is set while the repo is in the Removed area (or was
+	// removed and deleted): it isn't in the library.
+	RemovedAt time.Time `json:"removedAt,omitzero"`
 	// Preserved lists the preserved versions, newest first.
 	Preserved []PreservedVersion `json:"preserved"`
 }
@@ -329,7 +332,7 @@ func (db *DB) Repo(ctx context.Context, id int64, now time.Time) (RepoDetail, er
 	idArg := a.add(id)
 	var d RepoDetail
 	var updated, starred, pushed, checked, since, first, next, goneAt, folderAt, rewritten, nextCheck sql.NullString
-	var folder sql.NullString
+	var folder, removed sql.NullString
 	var topics string
 	err := db.r.QueryRowContext(ctx, `
 		SELECT r.id, r.full_name, r.description, r.language, `+status+`, r.history, r.hold,
@@ -338,7 +341,7 @@ func (db *DB) Repo(ctx context.Context, id int64, now time.Time) (RepoDetail, er
 			r.last_checked_at, r.problem_since, r.problem_sentence, r.problem_detail, r.first_seen_at, r.next_attempt_at,
 			r.folder_state, r.previous_name, `+unstarredSQL+`, r.gone_reason, r.gone_at, r.folder_branch, r.folder_commit_at,
 			r.rewritten_at, r.lfs, r.submodules, r.preserved_bytes, r.preserved_count, r.next_check_at, r.allowed, r.held_bytes,
-			r.upgrade_requested_at IS NOT NULL
+			r.upgrade_requested_at IS NOT NULL, r.removed_at
 		FROM repos r WHERE r.id = `+idArg, a.list...).Scan(
 		&d.ID, &d.FullName, &d.Description, &d.Language, &d.Status, &d.History, &d.Hold,
 		&d.SizeBytes, &d.SizeIsEstimate, &updated, &starred, &pushed, &d.Stars, &d.Archived, &d.ProblemCode,
@@ -346,7 +349,7 @@ func (db *DB) Repo(ctx context.Context, id int64, now time.Time) (RepoDetail, er
 		&checked, &since, &d.ProblemSentence, &d.ProblemDetail, &first, &next,
 		&d.FolderState, &d.PreviousName, &d.Unstarred, &d.GoneReason, &goneAt, &d.FolderBranch, &folderAt,
 		&rewritten, &d.LFS, &d.Submodules, &d.PreservedBytes, &d.PreservedCount, &nextCheck, &d.Allowed, &d.HeldBytes,
-		&d.UpgradeRequested)
+		&d.UpgradeRequested, &removed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return d, ErrNotFound
 	}
@@ -358,6 +361,7 @@ func (db *DB) Repo(ctx context.Context, id int64, now time.Time) (RepoDetail, er
 	d.NextAttemptAt = parseTS(next)
 	d.GoneAt, d.FolderAt, d.RewrittenAt, d.NextCheckAt = parseTS(goneAt), parseTS(folderAt), parseTS(rewritten), parseTS(nextCheck)
 	d.Folder = folder.String
+	d.RemovedAt = parseTS(removed)
 	d.Topics = []string{}
 	_ = json.Unmarshal([]byte(topics), &d.Topics)
 	rows, err := db.r.QueryContext(ctx, `
@@ -407,6 +411,10 @@ type Counts struct {
 	LastCheckedAt time.Time `json:"lastCheckedAt,omitzero"`
 	// Updating counts repos with an operation running.
 	Running int `json:"running"`
+	// Removed counts the repos in the Removed area; RemovedBytes is what
+	// Empty removed frees (irreplaceable repos stay).
+	Removed      int   `json:"removed"`
+	RemovedBytes int64 `json:"removedBytes"`
 }
 
 // Counts returns the summary figures.
@@ -460,6 +468,10 @@ func (db *DB) Counts(ctx context.Context, now time.Time) (Counts, error) {
 		return c, err
 	}
 	c.LastCheckedAt = parseTS(checked)
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(CASE WHEN `+irreplaceableSQL+` = '' THEN r.disk_bytes ELSE 0 END), 0)
+		FROM repos r WHERE r.removed_at IS NOT NULL AND r.purged_at IS NULL`).Scan(&c.Removed, &c.RemovedBytes); err != nil {
+		return c, err
+	}
 	err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM operations`).Scan(&c.Running)
 	return c, err
 }

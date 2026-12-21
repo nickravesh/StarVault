@@ -123,6 +123,12 @@ type openVault struct {
 	// quitGap is set while catching up after StarVault wasn't running.
 	quitGap  *QuitGap
 	caughtUp bool // a star list was read since opening
+	// nextTrash is when old removed repos next go to the Trash.
+	nextTrash time.Time
+
+	// removedMu serialises changes to the Removed area: Remove, Restore,
+	// deleting, the Trash, and noticing folders changed by hand.
+	removedMu sync.Mutex
 }
 
 func (s *Service) settingsPath() string { return filepath.Join(s.cfg.DataDir, "settings.json") }

@@ -127,7 +127,7 @@ func (s *Service) Repo(ctx context.Context, id int64) (RepoView, *domain.Problem
 		return RepoView{}, domain.Internal(err)
 	}
 	rv := RepoView{RepoDetail: d, Estimates: estimates(d.UpstreamSizeKB, d.HeldBytes)}
-	if d.Folder != "" {
+	if d.Folder != "" && d.RemovedAt.IsZero() {
 		rv.Path, _ = v.repoPath(d.Folder)
 	}
 	v.mu.Lock()

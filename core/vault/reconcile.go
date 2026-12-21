@@ -100,6 +100,9 @@ func (v *openVault) pass() {
 	v.mu.Unlock()
 	if slow {
 		v.heartbeat(now)
+		// Bookkeeping that needs no network runs even while paused.
+		v.checkFolders()
+		v.trashOld(now)
 	}
 	if v.paused(now) {
 		return

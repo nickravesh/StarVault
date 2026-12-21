@@ -31,6 +31,8 @@
     onallow: (history: History) => void;
     oncancel: () => void;
     onfullhistory: () => void;
+    onremove: () => void;
+    onrestore: () => void;
   };
   let {
     repo,
@@ -49,6 +51,8 @@
     onallow,
     oncancel,
     onfullhistory,
+    onremove,
+    onrestore,
   }: Props = $props();
 
   let copied = $state<number | null>(null);
@@ -64,6 +68,7 @@
     }, 1500);
   }
 
+  let removed = $derived(!!repo.removedAt);
   let st = $derived(STATUS[repo.status]);
   let n = $derived(splitName(repo.fullName));
   let kept = $derived(!!repo.path && !!repo.updatedAt);
@@ -95,6 +100,12 @@
     </p>
   </div>
 
+  {#if removed}
+    <div class="bg-background rounded-md border px-2.5 py-2" aria-live="polite">
+      <span class="font-medium">Removed</span>. It waits in View → Removed until you restore or delete it.
+      <div class="mt-1.5"><Button size="sm" variant="outline" onclick={onrestore}>Restore</Button></div>
+    </div>
+  {:else}
   <div class="bg-background rounded-md border px-2.5 py-2" aria-live="polite">
     <span class="font-medium {st?.cls ?? ''}"><span aria-hidden="true">{st?.glyph}</span> {st?.word}</span>.
     {sentence(repo, progress, clock.now, free)}
@@ -128,6 +139,7 @@
       </Button>
     {/if}
   </div>
+  {/if}
 
   {#if hint && kept}
     <p class="bg-selection m-0 rounded-md px-2.5 py-1.5">
@@ -182,6 +194,9 @@
     <Button size="sm" variant="ghost" onclick={ongithub}>View on GitHub</Button>
     {#if kept && !failing && repo.status !== Status.StatusGone}
       <Button size="sm" variant="ghost" disabled={repo.downloading} onclick={onupdate} title="{keys.mod}R">Update now</Button>
+    {/if}
+    {#if !removed}
+      <Button size="sm" variant="ghost" onclick={onremove} title="{keys.mod}{keys.del}">Remove</Button>
     {/if}
   </div>
   {#if problem}

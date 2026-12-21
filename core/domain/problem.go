@@ -24,6 +24,9 @@ const (
 	CodeGitThrottled  = "git.throttled"
 	CodeFolderMissing = "repo.folderMissing"
 	CodeFolderBusy    = "repo.folderBusy"
+	// CodeIrreplaceable asks before removing a repo that may be the only
+	// copy that exists (spec §3.6).
+	CodeIrreplaceable = "repo.irreplaceable"
 	CodeGitMissing    = "git.missing"
 	CodeDiskMargin    = "disk.margin"
 	CodeSpaceLimit    = "vault.spaceLimit"

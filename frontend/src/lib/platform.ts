@@ -22,4 +22,5 @@ export const keys = {
   mod: isMac ? "⌘" : "Ctrl+",
   alt: isMac ? "⌥" : "Alt+",
   ret: isMac ? "↩" : "Enter",
+  del: isMac ? "⌫" : "Backspace",
 };

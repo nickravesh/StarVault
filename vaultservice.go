@@ -271,6 +271,35 @@ func (s *VaultService) GetFullHistory(ctx context.Context, ids []int64) error {
 	return fail(s.svc.GetFullHistory(ctx, ids))
 }
 
+// Remove moves repos to the Removed area. Unless confirmed, a repo that may
+// be the only copy that exists returns repo.irreplaceable with the question.
+func (s *VaultService) Remove(ctx context.Context, ids []int64, confirmed bool) (vault.RemoveResult, error) {
+	r, prob := s.svc.Remove(ctx, ids, confirmed)
+	return r, fail(prob)
+}
+
+// Restore brings removed repos back (Undo, View → Removed).
+func (s *VaultService) Restore(ctx context.Context, ids []int64) error {
+	return fail(s.svc.Restore(ctx, ids))
+}
+
+// Removed lists the Removed area, newest first.
+func (s *VaultService) Removed(ctx context.Context) ([]index.Removal, error) {
+	rs, prob := s.svc.Removed(ctx)
+	return rs, fail(prob)
+}
+
+// DeletePermanently deletes removed repos' files.
+func (s *VaultService) DeletePermanently(ctx context.Context, ids []int64) error {
+	return fail(s.svc.DeletePermanently(ctx, ids))
+}
+
+// EmptyRemoved deletes every ordinary removed repo's files.
+func (s *VaultService) EmptyRemoved(ctx context.Context) (vault.EmptyResult, error) {
+	r, prob := s.svc.EmptyRemoved(ctx)
+	return r, fail(prob)
+}
+
 // SetSpaceLimit sets the vault's space limit in bytes; 0 removes it.
 func (s *VaultService) SetSpaceLimit(ctx context.Context, limit int64) error {
 	return fail(s.svc.SetSpaceLimit(ctx, limit))

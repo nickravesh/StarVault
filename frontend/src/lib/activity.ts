@@ -85,6 +85,18 @@ export function line(e: ActivityEntry): Line {
     case "allowed":
       if (d.continued) return l("Let ", " keep updating");
       return l("Allowed ", d.history === "current" ? " to download the current version only" : " to download with full history");
+    case "removed":
+      return l("Removed ", "");
+    case "restored":
+      return l("Restored ", d.downloads ? ", downloading it again" : "");
+    case "deleted":
+      return l("Deleted ", num(d.bytes) > 0 ? ` permanently, freeing ${bytes(num(d.bytes))}` : " permanently");
+    case "trashed":
+      return l("Moved ", " to the Trash after 30 days in Removed");
+    case "folderFound":
+      return l("", `: its folder moved to ${str(d.to)}`);
+    case "folderMissing":
+      return l("", "'s folder was deleted outside StarVault. It's in Removed; Restore downloads it again.");
     case "spaceLimit":
       return l(num(d.bytes) > 0 ? `Set the vault's space limit to ${bytes(num(d.bytes))}` : "Removed the vault's space limit", "", undefined);
     case "fullHistory":

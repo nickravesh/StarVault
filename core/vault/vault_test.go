@@ -4,6 +4,7 @@ package vault
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -44,6 +45,7 @@ type world struct {
 	vaultDir string
 	free     atomic.Int64
 	opener   *fakeOpener
+	trash    atomic.Pointer[func(string) error]
 }
 
 const gb = int64(1) << 30
@@ -95,6 +97,13 @@ func (w *world) service(t *testing.T) *Service {
 		Opener:   w.opener,
 		Recheck:  200 * time.Millisecond,
 		Coalesce: 20 * time.Millisecond,
+		// Tests never use the real Trash; those that need one set w.trash.
+		Trash: func(p string) error {
+			if f := w.trash.Load(); f != nil {
+				return (*f)(p)
+			}
+			return errors.New("no Trash in tests")
+		},
 	})
 	t.Cleanup(func() { s.Close() })
 	return s

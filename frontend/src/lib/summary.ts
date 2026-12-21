@@ -3,7 +3,14 @@ import { Status } from "$bindings/starvault/core/domain/models";
 import type { Summary } from "$bindings/starvault/core/vault/models";
 import { bytes, count, date, duration, parseTime, plural, relTime } from "./format";
 
-export type Action = { label: string; filter?: string; resume?: boolean; settings?: boolean; largest?: boolean };
+export type Action = {
+  label: string;
+  filter?: string;
+  resume?: boolean;
+  settings?: boolean;
+  largest?: boolean;
+  emptyRemoved?: boolean;
+};
 export type Line = { text: string; actions?: Action[] };
 
 /** Sample is a moment's kept bytes, for estimating time left. */
@@ -38,7 +45,9 @@ export function summaryLine(s: Summary, samples: Sample[], now: number, firstRun
   }
   if (s.problem && s.problem.code === "disk.margin") {
     // The disk guard (spec §4): what frees room.
-    return { text: s.problem.sentence, actions: [{ label: "Show largest", largest: true }] };
+    const actions: Action[] = [{ label: "Show largest", largest: true }];
+    if (s.counts.removedBytes > 0) actions.push({ label: `Empty removed (${bytes(s.counts.removedBytes)})`, emptyRemoved: true });
+    return { text: s.problem.sentence, actions };
   }
   if (s.problem && s.problem.code !== "github.rateLimited") return { text: s.problem.sentence };
 

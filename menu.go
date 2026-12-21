@@ -56,6 +56,8 @@ func (sh *shell) appMenu() *application.Menu {
 	repo.Add("Update Now").SetAccelerator("CmdOrCtrl+r").OnClick(command("updateSelected"))
 	repo.Add("Update Everything Now").SetAccelerator("CmdOrCtrl+Shift+r").OnClick(command("updateAll"))
 	repo.AddSeparator()
+	repo.Add("Remove").SetAccelerator("CmdOrCtrl+Backspace").OnClick(command("removeSelected"))
+	repo.AddSeparator()
 	pause := repo.AddSubmenu("Pause Updates")
 	for _, c := range pauseChoices {
 		choice := c.choice
@@ -65,6 +67,7 @@ func (sh *shell) appMenu() *application.Menu {
 
 	view := m.AddSubmenu("View")
 	view.Add("Activity").SetAccelerator("CmdOrCtrl+y").OnClick(command("activity"))
+	view.Add("Removed").OnClick(command("removed"))
 	view.AddSeparator()
 	view.AddRole(application.ToggleFullscreen)
 

@@ -10,6 +10,8 @@
   import RepoList from "./RepoList.svelte";
   import RepoDetail from "./RepoDetail.svelte";
   import ActivityView from "./Activity.svelte";
+  import RemovedView from "./Removed.svelte";
+  import Confirm from "./Confirm.svelte";
   import SettingsDialog from "./Settings.svelte";
   import { VS, asProblem, onChange, onProgress } from "./api";
   import { ATTENTION, STATUS, UNSTARRED } from "./status";
@@ -46,7 +48,13 @@
   let hintRevision: number | null = null;
   let samples: Sample[] = [];
   let bannerSeen = $state(0);
-  let view = $state<"library" | "activity">("library");
+  let view = $state<"library" | "activity" | "removed">("library");
+  // The Undo banner after Remove (spec §3.6): 10 seconds.
+  let undo = $state<{ ids: number[]; text: string } | null>(null);
+  let undoTimer: ReturnType<typeof setTimeout> | undefined;
+  // A question before something that can't be undone or may lose the only
+  // copy of something.
+  let asking = $state<{ sentence: string; confirm: string; run: () => void } | null>(null);
   let settingsOpen = $state(false);
   let pauseMenu = $state(false);
   let pauseArea = $state<HTMLElement | null>(null);
@@ -173,6 +181,53 @@
     act(() => VS.OpenOnGitHub(id));
   }
 
+  // remove moves repos to Removed. A repo that may be the only copy asks
+  // first; the others don't, because Undo brings them back.
+  async function remove(ids: number[], confirmed = false) {
+    actionProblem = null;
+    try {
+      const res = await VS.Remove(ids, confirmed);
+      if (res.removed.length === 0) return;
+      if (selectedId !== null && res.removed.includes(selectedId)) {
+        selectedId = null;
+        selected = null;
+      }
+      const text = res.removed.length === 1 ? `Removed ${res.names[0]}.` : `Removed ${plural(res.removed.length, "repo", "repos")}.`;
+      undo = { ids: res.removed, text };
+      clearTimeout(undoTimer);
+      undoTimer = setTimeout(() => (undo = null), 10_000);
+      if (res.problem) actionProblem = res.problem;
+      tick().then(() => list?.focus());
+    } catch (e) {
+      const p = asProblem(e);
+      if (p.code === "repo.irreplaceable") {
+        asking = { sentence: p.sentence, confirm: "Remove", run: () => remove(ids, true) };
+      } else {
+        actionProblem = p;
+      }
+    }
+  }
+
+  function undoRemove() {
+    if (!undo) return;
+    const ids = undo.ids;
+    undo = null;
+    clearTimeout(undoTimer);
+    act(async () => {
+      await VS.Restore(ids);
+      select(ids[0]);
+    });
+  }
+
+  function emptyRemoved() {
+    const n = summary?.counts.removedBytes ?? 0;
+    asking = {
+      sentence: `Permanently delete the repos in Removed${n > 0 ? ` (${bytes(n)})` : ""}? Repos that may be the only copy stay. This can't be undone.`,
+      confirm: "Delete permanently",
+      run: () => act(async () => void (await VS.EmptyRemoved())),
+    };
+  }
+
   function setFilter(f: string) {
     filter = f;
     view = "library";
@@ -186,9 +241,17 @@
         settingsOpen = true;
         return;
       case "activity":
-        view = view === "activity" ? "library" : "activity";
+      case "removed":
+        view = view === name ? "library" : name;
         if (view === "library") tick().then(() => list?.focus());
         return;
+      case "removeSelected": {
+        // Not while typing: there ⌘⌫ deletes text.
+        const el = document.activeElement as HTMLElement | null;
+        if (settingsOpen || asking || view !== "library" || el?.closest("input, textarea, [contenteditable]")) return;
+        if (selectedId !== null) remove([selectedId]);
+        return;
+      }
       case "updateSelected":
         if (selectedId !== null) {
           const id = selectedId;
@@ -207,7 +270,7 @@
     else if (a.largest) {
       setFilter("");
       sort = Sort.SortSize;
-    }
+    } else if (a.emptyRemoved) emptyRemoved();
     else if (a.filter) setFilter(a.filter);
   }
 
@@ -247,7 +310,17 @@
     if (hasMod(e) && !e.altKey) {
       const k = e.key.toLowerCase();
       const name =
-        k === "r" ? (e.shiftKey ? "updateAll" : "updateSelected") : k === "y" ? "activity" : k === "," ? "settings" : "";
+        k === "r"
+          ? e.shiftKey
+            ? "updateAll"
+            : "updateSelected"
+          : k === "y"
+            ? "activity"
+            : k === ","
+              ? "settings"
+              : e.key === "Backspace" && !inFind && !inOtherField
+                ? "removeSelected"
+                : "";
       if (name) {
         e.preventDefault();
         command(name);
@@ -255,7 +328,7 @@
       }
     }
     if (settingsOpen) return;
-    if (view === "activity") return;
+    if (view !== "library") return;
     if (inOtherField) return;
     switch (e.key) {
       case "ArrowDown":
@@ -414,8 +487,12 @@
       <div class="col-span-2 min-h-0">
         <ActivityView onrepo={showRepo} onclose={() => command("activity")} />
       </div>
+    {:else if view === "removed"}
+      <div class="col-span-2 min-h-0">
+        <RemovedView onrepo={showRepo} onclose={() => command("removed")} />
+      </div>
     {/if}
-    <section class="relative min-h-0 {view === 'activity' ? 'hidden' : ''}" aria-label="Repos">
+    <section class="relative min-h-0 {view !== 'library' ? 'hidden' : ''}" aria-label="Repos">
       <RepoList
         bind:this={list}
         {query}
@@ -437,7 +514,7 @@
       {/if}
     </section>
 
-    <aside class="bg-pane min-h-0 overflow-y-auto border-l {view === 'activity' ? 'hidden' : ''}" aria-label="Details">
+    <aside class="bg-pane min-h-0 overflow-y-auto border-l {view !== 'library' ? 'hidden' : ''}" aria-label="Details">
       {#if selected}
         <RepoDetail
           repo={selected}
@@ -471,6 +548,11 @@
             const id = selected!.id;
             act(() => VS.GetFullHistory([id]));
           }}
+          onremove={() => remove([selected!.id])}
+          onrestore={() => {
+            const id = selected!.id;
+            act(() => VS.Restore([id]));
+          }}
         />
       {:else}
         <p class="text-muted-foreground m-0 p-4">Select a repo to see it here.</p>
@@ -478,6 +560,14 @@
     </aside>
   </div>
 
+  {#if undo}
+    <div class="bg-background flex items-center gap-3 border-t px-4 py-1.5" role="status">
+      <span class="min-w-0 truncate">{undo.text}</span>
+      <button type="button" class="text-link shrink-0 hover:underline" onclick={undoRemove}>Undo</button>
+      <span class="flex-1"></span>
+      <button type="button" class="text-muted-foreground shrink-0 hover:underline" onclick={() => (undo = null)}>Dismiss</button>
+    </div>
+  {/if}
   <footer class="bg-sidebar text-muted-foreground relative flex items-center gap-2 border-t px-4 py-1.5">
     <button
       type="button"
@@ -525,6 +615,10 @@
 
 {#if settingsOpen}
   <SettingsDialog onclose={() => (settingsOpen = false)} />
+{/if}
+{#if asking}
+  {@const a = asking}
+  <Confirm sentence={a.sentence} confirm={a.confirm} onconfirm={a.run} onclose={() => (asking = null)} />
 {/if}
 
 <style>

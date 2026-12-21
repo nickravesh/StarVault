@@ -147,8 +147,14 @@ func runTests(args []string) int {
 				fmt.Printf("FAIL %s %.1fs\n", e.Package, e.Elapsed)
 				// A package can fail with no failing test: a panic outside
 				// a test, a timeout, or a cleanup error after the tests.
+				// A timeout's panic is in the output of the test that was
+				// still running, which never gets an end event.
 				if !failedChild[e.Package] {
-					report("FAIL "+e.Package, text)
+					if crash := unfinished(outputs, e.Package); crash != "" {
+						report("FAIL "+e.Package, crash)
+					} else {
+						report("FAIL "+e.Package, text)
+					}
 				}
 				continue
 			}
@@ -172,6 +178,39 @@ func runTests(args []string) int {
 		return 1
 	}
 	return 0
+}
+
+// unfinished finds a panic in the output of a package's tests that started
+// but never ended, and shortens it to what explains it: the panic and the
+// tests that were running, then the goroutines in this module's code. A
+// whole goroutine dump is far longer than an annotation.
+func unfinished(outputs map[string]*strings.Builder, pkg string) string {
+	var text string
+	for k, b := range outputs {
+		p, test, _ := strings.Cut(k, "\x00")
+		if p == pkg && test != "" && strings.Contains(b.String(), "panic: ") {
+			text = b.String()
+			break
+		}
+	}
+	i := strings.Index(text, "panic: ")
+	if i < 0 {
+		return ""
+	}
+	blocks := strings.Split(strings.ReplaceAll(text[i:], "\r\n", "\n"), "\n\n")
+	out := blocks[0]
+	module := strings.SplitN(pkg, "/", 2)[0] + "/"
+	for _, g := range blocks[1:] {
+		if !strings.Contains(g, module) {
+			continue
+		}
+		if len(out)+len(g)+2 > maxMessage-40 {
+			out += "\n\n… more goroutines in the job log"
+			break
+		}
+		out += "\n\n" + g
+	}
+	return out
 }
 
 // annotate prints a workflow command when running on GitHub Actions, and

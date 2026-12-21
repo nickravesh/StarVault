@@ -78,6 +78,10 @@ type VaultInfo struct {
 	Path    string         `json:"path"`
 	Name    string         `json:"name"`
 	Sources []index.Source `json:"sources"`
+	// SpaceLimit is the vault's space limit in bytes, 0 for none, and
+	// UsedBytes what its copies and Removed area use (system design §3.7).
+	SpaceLimit int64 `json:"spaceLimit"`
+	UsedBytes  int64 `json:"usedBytes"`
 }
 
 // openVault is a vault in use: its index, engines and running work.
@@ -224,6 +228,13 @@ func systemDirs() []string {
 // CreateVault creates a vault at path that keeps login's stars, and starts
 // downloading. If path already holds a vault, it's opened instead.
 func (s *Service) CreateVault(ctx context.Context, path, login string) (VaultInfo, *domain.Problem) {
+	return s.CreateVaultWithLimit(ctx, path, login, 0)
+}
+
+// CreateVaultWithLimit is CreateVault with a space limit in bytes (0 for
+// none), set before anything downloads (spec §3.1). A folder that already
+// holds a vault keeps its own limit.
+func (s *Service) CreateVaultWithLimit(ctx context.Context, path, login string, spaceLimit int64) (VaultInfo, *domain.Problem) {
 	if s.HasVault() {
 		return VaultInfo{}, domain.NewProblem(domain.CodeVaultExists, domain.ScopeVault, "A vault is already open.", "")
 	}
@@ -248,6 +259,7 @@ func (s *Service) CreateVault(ctx context.Context, path, login string) (VaultInf
 		Sources: []fileSource{{Kind: domain.SourceStars, Login: profile.Login, GitHubUserID: profile.ID}}}
 	vf.Thresholds.FullHistoryMaxKB = domain.FullHistoryMaxKB
 	vf.Thresholds.CurrentOnlyMaxKB = domain.CurrentOnlyMaxKB
+	vf.SpaceLimitBytes = max(spaceLimit, 0)
 	if err := writeVaultFile(clean, vf); err != nil {
 		return VaultInfo{}, domain.Internal(err)
 	}
@@ -468,7 +480,11 @@ func (s *Service) VaultInfo(ctx context.Context) (VaultInfo, *domain.Problem) {
 	if srcs == nil {
 		srcs = []index.Source{}
 	}
-	return VaultInfo{ID: v.file.ID, Path: v.path, Name: filepath.Base(v.path), Sources: srcs}, nil
+	used, err := v.db.VaultBytes(ctx)
+	if err != nil {
+		return VaultInfo{}, domain.Internal(err)
+	}
+	return VaultInfo{ID: v.file.ID, Path: v.path, Name: filepath.Base(v.path), Sources: srcs, SpaceLimit: v.spaceLimit(), UsedBytes: used}, nil
 }
 
 // close stops the vault's work and closes its index.

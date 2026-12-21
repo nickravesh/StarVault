@@ -26,6 +26,7 @@ const (
 	CodeFolderBusy    = "repo.folderBusy"
 	CodeGitMissing    = "git.missing"
 	CodeDiskMargin    = "disk.margin"
+	CodeSpaceLimit    = "vault.spaceLimit"
 	CodeVaultExists   = "vault.exists"
 	CodeVaultMissing  = "vault.missing"
 	CodeVaultNewer    = "vault.newerFormat"

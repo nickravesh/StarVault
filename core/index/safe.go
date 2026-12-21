@@ -3,6 +3,7 @@ package index
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"time"
 
 	"starvault/core/domain"
@@ -130,4 +131,27 @@ func scanIDs(rows *sql.Rows) ([]int64, error) {
 		out = append(out, id)
 	}
 	return out, rows.Err()
+}
+
+// VaultBytes is the space the vault's copies use, measured: kept repos with
+// their preserved versions, and removed repos whose files are still in the
+// Removed area (system design §3.7).
+func (db *DB) VaultBytes(ctx context.Context) (int64, error) {
+	var n int64
+	err := db.r.QueryRowContext(ctx, `
+		SELECT COALESCE(SUM(disk_bytes), 0) FROM repos
+		WHERE last_updated_at IS NOT NULL AND purged_at IS NULL`).Scan(&n)
+	return n, err
+}
+
+// SmallestHeld returns the smallest repo held for the given reason, by
+// GitHub's size, and the history it would get; ok is false if none is.
+func (db *DB) SmallestHeld(ctx context.Context, hold domain.Hold) (sizeKB int64, h domain.History, ok bool, err error) {
+	err = db.r.QueryRowContext(ctx, `
+		SELECT upstream_size_kb, history FROM repos WHERE hold = ? AND removed_at IS NULL
+		ORDER BY upstream_size_kb, id LIMIT 1`, string(hold)).Scan(&sizeKB, &h)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, "", false, nil
+	}
+	return sizeKB, h, err == nil, err
 }

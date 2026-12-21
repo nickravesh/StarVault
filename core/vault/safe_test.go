@@ -4,6 +4,7 @@ package vault
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -265,5 +266,59 @@ func TestGetFullHistory(t *testing.T) {
 	}
 	if !hasActivity(t, s, "fullHistory") {
 		t.Error("the upgrade isn't in Activity")
+	}
+}
+
+// The space limit: once the vault reaches it, a new repo waits under Needs
+// your OK, with the limit in the summary; allowing it or raising the limit
+// lets it download (spec §3.1, system design §3.7).
+func TestSpaceLimit(t *testing.T) {
+	w := newWorld(t, 4, nil)
+	s, _ := w.living(t, nil)
+	w.keepAll(t, s, 4)
+	info, prob := s.VaultInfo(ctx)
+	if prob != nil || info.UsedBytes <= 0 || info.SpaceLimit != 0 {
+		t.Fatalf("info %+v %v", info, prob)
+	}
+	if prob := s.SetSpaceLimit(ctx, info.UsedBytes); prob != nil {
+		t.Fatal(prob)
+	}
+	for i, id := range []int64{500, 501} {
+		name := "new/star" + strconv.Itoa(i)
+		if err := w.fx.Add(testsupport.FixtureSpec{FullName: name, Commits: 1}); err != nil {
+			t.Fatal(err)
+		}
+		w.gh.Star("maya-dev", &testsupport.FakeRepo{ID: id, FullName: name, SizeKB: 5, DefaultBranch: "main", PushedAt: time.Now()}, time.Now())
+	}
+	waitFor(t, "the new stars held", 20*time.Second, func() bool {
+		return repoNamed(t, s, "new/star0").Hold == domain.HoldSpaceLimit && repoNamed(t, s, "new/star1").Hold == domain.HoldSpaceLimit
+	})
+	sum, _ := s.Summary(ctx)
+	if sum.Problem == nil || sum.Problem.Code != domain.CodeSpaceLimit || sum.Counts.ByStatus[domain.StatusNeedsOK] != 2 {
+		t.Fatalf("summary: %+v %+v", sum.Problem, sum.Counts.ByStatus)
+	}
+	var vf vaultFile
+	if b, err := os.ReadFile(filepath.Join(w.vaultDir, ".starvault", "vault.json")); err != nil || json.Unmarshal(b, &vf) != nil || vf.SpaceLimitBytes != info.UsedBytes {
+		t.Errorf("vault.json limit %d, want %d", vf.SpaceLimitBytes, info.UsedBytes)
+	}
+
+	// Allowing one downloads it past the limit; the other still waits.
+	held := repoNamed(t, s, "new/star0")
+	if prob := s.Allow(ctx, []int64{held.ID}, domain.HistoryFull); prob != nil {
+		t.Fatal(prob)
+	}
+	waitFor(t, "the allowed one safe", 20*time.Second, func() bool { return repoNamed(t, s, "new/star0").Status == domain.StatusSafe })
+	time.Sleep(500 * time.Millisecond)
+	if r := repoNamed(t, s, "new/star1"); r.Hold != domain.HoldSpaceLimit {
+		t.Errorf("the other still waits: %q %s", r.Hold, r.Status)
+	}
+
+	// No limit: everything downloads and the summary is clear again.
+	if prob := s.SetSpaceLimit(ctx, 0); prob != nil {
+		t.Fatal(prob)
+	}
+	waitFor(t, "all safe", 20*time.Second, func() bool { return counts(t, s).ByStatus[domain.StatusSafe] == 6 })
+	if sum, _ := s.Summary(ctx); sum.Problem != nil {
+		t.Errorf("problem after removing the limit: %+v", sum.Problem)
 	}
 }

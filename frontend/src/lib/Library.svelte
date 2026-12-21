@@ -203,6 +203,7 @@
 
   function runAction(a: Action) {
     if (a.resume) act(() => VS.Resume());
+    else if (a.settings) settingsOpen = true;
     else if (a.filter) setFilter(a.filter);
   }
 
@@ -481,10 +482,9 @@
       title="Show Activity ({keys.mod}Y)"
       onclick={() => command("activity")}>{line.text}</button
     >
-    {#if line.action}
-      {@const a = line.action}
+    {#each line.actions ?? [] as a (a.label)}
       <button type="button" class="text-link shrink-0 hover:underline" onclick={() => runAction(a)}>{a.label}</button>
-    {/if}
+    {/each}
     <span class="flex-1"></span>
     <span bind:this={pauseArea} class="contents">
       {#if !paused}

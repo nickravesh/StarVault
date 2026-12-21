@@ -3,8 +3,8 @@ import { Status } from "$bindings/starvault/core/domain/models";
 import type { Summary } from "$bindings/starvault/core/vault/models";
 import { bytes, count, date, duration, parseTime, plural, relTime } from "./format";
 
-export type Action = { label: string; filter?: string; resume?: boolean };
-export type Line = { text: string; action?: Action };
+export type Action = { label: string; filter?: string; resume?: boolean; settings?: boolean };
+export type Line = { text: string; actions?: Action[] };
 
 /** Sample is a moment's kept bytes, for estimating time left. */
 export type Sample = { t: number; kept: number };
@@ -29,9 +29,12 @@ export function summaryLine(s: Summary, samples: Sample[], now: number, firstRun
   const checked = c.lastCheckedAt ? relTime(c.lastCheckedAt, now) : "";
 
   const paused = pausedUntil(s, now);
-  if (paused) return { text: `Paused until ${paused}`, action: { label: "Resume", resume: true } };
+  if (paused) return { text: `Paused until ${paused}`, actions: [{ label: "Resume", resume: true }] };
   if (s.offline) {
     return { text: `Offline${checked ? ` · last checked ${checked}` : ""}. Updates resume when you're back online.` };
+  }
+  if (s.problem && s.problem.code === "vault.spaceLimit") {
+    return { text: s.problem.sentence, actions: [{ label: "Change limit", settings: true }, { label: "Review", filter: "is:needs-ok" }] };
   }
   if (s.problem && s.problem.code !== "github.rateLimited") return { text: s.problem.sentence };
 
@@ -68,7 +71,7 @@ export function summaryLine(s: Summary, samples: Sample[], now: number, firstRun
   if (needsOK + cant > 0 && toDownload === 0 && !listing) {
     parts.splice(2, 0, `all safe except ${count(needsOK + cant)}`);
     const filter = needsOK > 0 ? "is:needs-ok" : "is:cant-update";
-    return { text: parts.join(" · "), action: { label: "Review", filter } };
+    return { text: parts.join(" · "), actions: [{ label: "Review", filter }] };
   }
   return { text: parts.join(" · ") };
 }

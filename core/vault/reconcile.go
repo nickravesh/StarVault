@@ -27,7 +27,10 @@ const (
 type job struct {
 	cancel context.CancelFunc
 	class  int
-	kind   string // "download" or "update"
+	kind   string // "download", "update" or "upgrade"
+	// adds is what a download is expected to add to the vault, for the
+	// space limit.
+	adds int64
 }
 
 // kick asks the reconciler for a pass soon.
@@ -103,6 +106,7 @@ func (v *openVault) pass() {
 	}
 	if slow {
 		v.releaseDiskHolds()
+		v.releaseSpaceHolds()
 		v.noteCantUpdate(now)
 	}
 	v.startListings(now)
@@ -183,6 +187,9 @@ func (v *openVault) fill(now time.Time) {
 		if err != nil || !ok {
 			continue
 		}
+		if !w.IsUpdate() && v.holdForSpace(w, -1) {
+			continue
+		}
 		if v.start(w, classCommand, now) {
 			free--
 		} else {
@@ -213,13 +220,25 @@ func (v *openVault) fill(now time.Time) {
 	if err != nil {
 		return
 	}
+	spaceLimit := v.spaceLimit()
+	var used int64
+	if spaceLimit > 0 && len(downloads) > 0 {
+		if used, err = v.spaceUsed(v.ctx); err != nil {
+			return
+		}
+	}
+	// used counts this pass's downloads as they start.
 	for _, w := range downloads {
 		if v.adopt(w) {
 			continue // already in the vault folder: recorded without downloading
 		}
+		if spaceLimit > 0 && v.holdForSpace(w, used) {
+			continue
+		}
 		if !v.start(w, classDownload, now) {
 			return
 		}
+		used += domain.EstimateDiskBytes(w.SizeKB, w.History)
 		lowFree--
 	}
 	if lowFree <= 0 {
@@ -306,7 +325,11 @@ func (v *openVault) start(w index.Work, class int, now time.Time) bool {
 	v.s.changed(rev, w.RepoID)
 	jctx, cancel := context.WithCancel(v.ctx)
 	v.mu.Lock()
-	v.active[w.RepoID] = &job{cancel: cancel, class: class, kind: kind}
+	adds := int64(0)
+	if kind == "download" {
+		adds = domain.EstimateDiskBytes(w.SizeKB, w.History)
+	}
+	v.active[w.RepoID] = &job{cancel: cancel, class: class, kind: kind, adds: adds}
 	v.mu.Unlock()
 	v.wg.Add(1)
 	go func() {

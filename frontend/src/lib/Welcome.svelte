@@ -113,12 +113,26 @@
     creating = true;
     createProblem = null;
     try {
-      oncreated(await VS.CreateVault(folder, profile.login), true);
+      const limit = limitOn && Number(limitGB) > 0 ? Math.round(Number(limitGB) * 1e9) : 0;
+      oncreated(await VS.CreateVault(folder, profile.login, limit), true);
     } catch (e) {
       createProblem = asProblem(e);
     } finally {
       creating = false;
     }
+  }
+
+  // The space limit offer (spec §3.1): when the estimate is more than a
+  // quarter of the free space. The field is in GB, 1000-based like bytes().
+  let limitOn = $state(false);
+  let limitGB = $state("");
+  let offerLimit = $derived(
+    !!estimate && !!space && !space.problem && space.offerLimitAbove > 0 && estimate.breakdown.totalBytes > space.offerLimitAbove,
+  );
+  function offerLimitOn() {
+    if (!space) return;
+    limitOn = true;
+    if (!limitGB) limitGB = String(Math.max(1, Math.round(space.offerLimitAbove / 1e9)));
   }
 
   let usable = $derived(space ? Math.max(0, space.free - space.margin) : 0);
@@ -214,6 +228,28 @@
             computer. Repos that don't fit wait until there's room.
             <button type="button" class="text-link hover:underline" onclick={chooseFolder}>Choose another folder…</button>
           </p>
+        {/if}
+        {#if offerLimit && !limitOn}
+          <p class="m-0">
+            That's more than a quarter of your free space.
+            <button type="button" class="text-link hover:underline" onclick={offerLimitOn}>Set a space limit…</button>
+          </p>
+        {:else if limitOn}
+          <div class="flex flex-col items-center gap-1">
+            <label class="flex items-center gap-2">
+              Limit the vault to
+              <input
+                type="number"
+                min="1"
+                aria-label="Space limit in GB"
+                class="bg-background w-20 rounded-md border px-1.5 py-0.5"
+                bind:value={limitGB}
+              />
+              GB
+              <button type="button" class="text-link hover:underline" onclick={() => (limitOn = false)}>No limit</button>
+            </label>
+            <span class="text-muted-foreground">Once it's reached, new repos wait for your OK. You can change it in Settings.</span>
+          </div>
         {/if}
       {/if}
 

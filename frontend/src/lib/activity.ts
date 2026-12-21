@@ -85,6 +85,8 @@ export function line(e: ActivityEntry): Line {
     case "allowed":
       if (d.continued) return l("Let ", " keep updating");
       return l("Allowed ", d.history === "current" ? " to download the current version only" : " to download with full history");
+    case "spaceLimit":
+      return l(num(d.bytes) > 0 ? `Set the vault's space limit to ${bytes(num(d.bytes))}` : "Removed the vault's space limit", "", undefined);
     case "fullHistory":
       return l("Got the full history of ", "");
     case "oversized":

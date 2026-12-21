@@ -1,11 +1,12 @@
 <script lang="ts">
-  // Settings (spec §2, ⌘,). Phase 2 has the Behaviour section only; Vault,
-  // GitHub and Advanced arrive with the features they control.
+  // Settings (spec §2, ⌘,): the Vault and Behaviour sections. GitHub and
+  // Advanced arrive with the features they control (phase 4).
   import { onMount } from "svelte";
   import { Button } from "$lib/components/ui/button";
   import { VS, asProblem } from "./api";
+  import { bytes } from "./format";
   import { isMac } from "./platform";
-  import type { Settings, SettingsPatch } from "$bindings/starvault/core/vault/models";
+  import type { Settings, SettingsPatch, VaultInfo } from "$bindings/starvault/core/vault/models";
 
   let { onclose }: { onclose: () => void } = $props();
 
@@ -13,9 +14,40 @@
   let st = $state<Settings | null>(null);
   let hasTray = $state(true);
   let error = $state("");
+  let info = $state<VaultInfo | null>(null);
+  // The space limit field, in GB (the same 1000-based units as bytes()).
+  let limitGB = $state("");
+
+  const GB = 1e9;
+
+  async function loadInfo() {
+    try {
+      info = (await VS.Summary()).vault;
+      if (info.spaceLimit > 0) limitGB = String(Math.round(info.spaceLimit / GB));
+      else if (!limitGB) limitGB = String(Math.max(1, Math.ceil((info.usedBytes * 2) / GB)));
+    } catch (e) {
+      error = asProblem(e).sentence;
+    }
+  }
+
+  async function setLimit(on: boolean) {
+    error = "";
+    const n = Number(limitGB);
+    if (on && !(n > 0)) {
+      error = "Enter the limit in GB, for example 200.";
+      return;
+    }
+    try {
+      await VS.SetSpaceLimit(on ? Math.round(n * GB) : 0);
+      await loadInfo();
+    } catch (e) {
+      error = asProblem(e).sentence;
+    }
+  }
 
   onMount(() => {
     dialog?.showModal();
+    loadInfo();
     VS.Settings()
       .then((s) => (st = s))
       .catch((e) => (error = asProblem(e).sentence));
@@ -38,6 +70,35 @@
 
 <dialog bind:this={dialog} class="sheet w-[440px]" aria-labelledby="settings-h" onclose={onclose}>
   <h2 id="settings-h" class="m-0 text-[15px] font-semibold">Settings</h2>
+  <h3 class="text-muted-foreground m-0 mt-4 mb-2 text-[11px] font-medium tracking-wide uppercase">Vault</h3>
+  {#if info}
+    <div class="flex flex-col gap-2.5">
+      <p class="m-0">
+        <span class="text-muted-foreground">Folder</span>
+        <span class="block break-all" data-selectable>{info.path}</span>
+      </p>
+      <div>
+        <label class="flex items-center gap-2">
+          <input type="checkbox" checked={info.spaceLimit > 0} onchange={(e) => setLimit(e.currentTarget.checked)} />
+          <span>Limit the vault to</span>
+          <input
+            type="number"
+            min="1"
+            aria-label="Space limit in GB"
+            class="bg-background w-20 rounded-md border px-1.5 py-0.5"
+            bind:value={limitGB}
+            onchange={() => {
+              if (info && info.spaceLimit > 0) setLimit(true);
+            }}
+          />
+          <span>GB</span>
+        </label>
+        <span class="text-muted-foreground block">
+          Using {bytes(info.usedBytes)} now. When the limit is reached, new repos wait for your OK; updates continue.
+        </span>
+      </div>
+    </div>
+  {/if}
   <h3 class="text-muted-foreground m-0 mt-4 mb-2 text-[11px] font-medium tracking-wide uppercase">Behaviour</h3>
   {#if st}
     <div class="flex flex-col gap-2.5">

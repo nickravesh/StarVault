@@ -134,6 +134,9 @@ type FolderSpace struct {
 	Free   int64  `json:"free"`
 	Total  int64  `json:"total"`
 	Margin int64  `json:"margin"`
+	// OfferLimitAbove is the estimate above which the welcome screen
+	// offers a space limit: a share of the free space (spec §3.1).
+	OfferLimitAbove int64 `json:"offerLimitAbove"`
 	// Problem is set when the folder can't be used, with the reason.
 	Problem *domain.Problem `json:"problem,omitempty"`
 }
@@ -161,6 +164,7 @@ func (s *Service) CheckFolder(path string) FolderSpace {
 	}
 	if sp, margin, _, err := s.cfg.NewDisk(probe).Status(); err == nil {
 		fs.Free, fs.Total, fs.Margin = sp.Free, sp.Total, margin
+		fs.OfferLimitAbove = int64(float64(sp.Free) * domain.SpaceLimitOfferFraction)
 	}
 	return fs
 }

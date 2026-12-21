@@ -162,9 +162,10 @@ func (s *VaultService) ChooseFolder(current string) (string, error) {
 }
 
 // CreateVault creates a vault keeping login's stars and starts downloading.
-func (s *VaultService) CreateVault(ctx context.Context, path, login string) (vault.VaultInfo, error) {
+// spaceLimit is in bytes, 0 for none.
+func (s *VaultService) CreateVault(ctx context.Context, path, login string, spaceLimit int64) (vault.VaultInfo, error) {
 	s.test.note("start")
-	v, prob := s.svc.CreateVault(ctx, path, login)
+	v, prob := s.svc.CreateVaultWithLimit(ctx, path, login, spaceLimit)
 	return v, fail(prob)
 }
 
@@ -268,6 +269,11 @@ func (s *VaultService) Allow(ctx context.Context, ids []int64, history domain.Hi
 // every one.
 func (s *VaultService) GetFullHistory(ctx context.Context, ids []int64) error {
 	return fail(s.svc.GetFullHistory(ctx, ids))
+}
+
+// SetSpaceLimit sets the vault's space limit in bytes; 0 removes it.
+func (s *VaultService) SetSpaceLimit(ctx context.Context, limit int64) error {
+	return fail(s.svc.SetSpaceLimit(ctx, limit))
 }
 
 // Cancel stops an allowed download, or getting a repo's full history.

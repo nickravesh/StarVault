@@ -204,6 +204,10 @@
   function runAction(a: Action) {
     if (a.resume) act(() => VS.Resume());
     else if (a.settings) settingsOpen = true;
+    else if (a.largest) {
+      setFilter("");
+      sort = Sort.SortSize;
+    }
     else if (a.filter) setFilter(a.filter);
   }
 

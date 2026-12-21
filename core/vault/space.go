@@ -2,8 +2,11 @@ package vault
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"time"
 
+	"starvault/core/diskguard"
 	"starvault/core/domain"
 	"starvault/core/index"
 )
@@ -119,4 +122,35 @@ func (v *openVault) holdForSpace(w index.Work, used int64) bool {
 	}
 	v.setProblem(spaceLimitProblem(limit))
 	return true
+}
+
+// watchDisk stops an operation if free space drops below the margin while
+// it runs (system design §3.7): a download bigger than GitHub said, or
+// another app filling the disk. It checks every DiskWatchEvery until the
+// operation ends, and cancels it with the ErrNoRoom as the cause.
+func (v *openVault) watchDisk(ctx context.Context, cancel context.CancelCauseFunc) {
+	t := time.NewTicker(v.s.cfg.DiskWatchEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			sp, margin, _, err := v.disk.Status()
+			if err == nil && sp.Free < margin {
+				cancel(&diskguard.ErrNoRoom{Free: sp.Free, Margin: margin})
+				return
+			}
+		}
+	}
+}
+
+// diskBreach returns the ErrNoRoom an operation was stopped for, if the
+// disk watch stopped it.
+func diskBreach(ctx context.Context) *diskguard.ErrNoRoom {
+	var nr *diskguard.ErrNoRoom
+	if errors.As(context.Cause(ctx), &nr) {
+		return nr
+	}
+	return nil
 }

@@ -57,11 +57,19 @@ func (v *openVault) download(ctx context.Context, w index.Work, staging string, 
 		return
 	}
 	var nr *diskguard.ErrNoRoom
-	if errors.As(err, &nr) && ctx.Err() == nil {
-		// Bigger than GitHub said: wait for room (system design §3.7).
+	breach := diskBreach(ctx)
+	if breach != nil || (errors.As(err, &nr) && ctx.Err() == nil) {
+		// Bigger than GitHub said: wait for room (system design §3.7). A
+		// download the disk watch stopped outgrew its reservation, so it
+		// waits for twice that.
 		bg := context.Background()
+		need := treeBytes
+		if breach != nil {
+			need = 2 * res.Bytes()
+			v.setProblem(diskProblem(breach))
+		}
 		v.mu.Lock()
-		v.diskNeed[w.RepoID] = treeBytes
+		v.diskNeed[w.RepoID] = need
 		v.mu.Unlock()
 		_, _ = v.db.CancelOperation(bg, w.RepoID)
 		if rev, err := v.db.SetHold(bg, w.RepoID, domain.HoldDisk); err == nil {
@@ -272,8 +280,12 @@ func (v *openVault) failed(ctx context.Context, w index.Work, err error) {
 	now := v.s.cfg.Now()
 	var p *domain.Problem
 	errors.As(err, &p)
+	if nr := diskBreach(ctx); nr != nil {
+		// The disk watch stopped it: not the repo's fault (§3.7).
+		p = diskProblem(nr)
+	}
 	switch {
-	case ctx.Err() != nil:
+	case ctx.Err() != nil && (p == nil || p.Code != domain.CodeDiskMargin):
 		// Quitting, paused or cancelled: not a failure of the repo.
 		if rev, err := v.db.CancelOperation(bg, w.RepoID); err == nil {
 			v.s.changed(rev, w.RepoID)

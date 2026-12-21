@@ -90,6 +90,8 @@ type Config struct {
 	// OversizeMinBytes is the oversize check's floor: smaller working trees
 	// never wait for an OK, whatever the estimate.
 	OversizeMinBytes int64
+	// DiskWatchEvery is how often free space is checked during an operation.
+	DiskWatchEvery time.Duration
 	// NotifyDelay is how long notifications wait to be combined.
 	NotifyDelay time.Duration
 }
@@ -136,6 +138,7 @@ func New(cfg Config) *Service {
 	def(&cfg.ConfirmAfter, domain.GoneConfirmAfter)
 	def(&cfg.ProbeEvery, domain.GoneProbeEvery)
 	def(&cfg.NotifyDelay, 2*time.Second)
+	def(&cfg.DiskWatchEvery, domain.DiskWatchEvery)
 	if cfg.RunawayMinBytes <= 0 {
 		cfg.RunawayMinBytes = domain.RunawayMinBytes
 	}

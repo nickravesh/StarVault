@@ -75,6 +75,9 @@ type Reservation struct {
 	once  sync.Once
 }
 
+// Bytes is how much the reservation holds.
+func (r *Reservation) Bytes() int64 { return r.bytes }
+
 // Release returns the reserved space.
 func (r *Reservation) Release() {
 	r.once.Do(func() {

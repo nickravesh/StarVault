@@ -322,3 +322,60 @@ func TestSpaceLimit(t *testing.T) {
 		t.Errorf("problem after removing the limit: %+v", sum.Problem)
 	}
 }
+
+// The disk watch: when free space drops below the margin during an
+// operation, the operation stops cleanly, the summary says why, and nothing
+// counts against the repo; work resumes once there's room (§3.7).
+func TestDiskWatchStopsOperations(t *testing.T) {
+	w := newWorld(t, 3, nil)
+	s, _ := w.living(t, func(c *Config) { c.DiskWatchEvery = 20 * time.Millisecond })
+	g := gated(s)
+	w.keepAll(t, s, 3)
+
+	// An update in flight.
+	upd := repoNamed(t, s, "owner0/repo0")
+	g.hold("owner0/repo0", true)
+	if prob := s.UpdateNow(ctx, []int64{upd.ID}); prob != nil {
+		t.Fatal(prob)
+	}
+	waitFor(t, "the update to start", 10*time.Second, func() bool { return isActive(t, s, upd.ID) })
+
+	// A new star's download in flight.
+	if err := w.fx.Add(testsupport.FixtureSpec{FullName: "new/star", Commits: 1}); err != nil {
+		t.Fatal(err)
+	}
+	g.hold("new/star", true)
+	w.gh.Star("maya-dev", &testsupport.FakeRepo{ID: 500, FullName: "new/star", SizeKB: 5, DefaultBranch: "main", PushedAt: time.Now()}, time.Now())
+	waitFor(t, "the download to start", 20*time.Second, func() bool {
+		r := repoNamed(t, s, "new/star")
+		return r.ID != 0 && isActive(t, s, r.ID)
+	})
+	dl := repoNamed(t, s, "new/star")
+	staging := filepath.Join(w.vaultDir, ".starvault", "staging", "500")
+
+	w.free.Store(20 * gb) // the margin on a 1000 GB disk is 50 GB
+	waitFor(t, "both stopped", 5*time.Second, func() bool { return !isActive(t, s, upd.ID) && !isActive(t, s, dl.ID) })
+	sum, _ := s.Summary(ctx)
+	if sum.Problem == nil || sum.Problem.Code != domain.CodeDiskMargin {
+		t.Fatalf("summary problem %+v", sum.Problem)
+	}
+	if _, err := os.Stat(staging); !os.IsNotExist(err) {
+		t.Errorf("the download's staging is discarded: %v", err)
+	}
+	if r := repoNamed(t, s, "new/star"); r.Hold != domain.HoldDisk || r.ProblemCode != "" {
+		t.Errorf("download: hold %q problem %q", r.Hold, r.ProblemCode)
+	}
+	if r := repoNamed(t, s, "owner0/repo0"); r.ProblemCode != "" || r.Status != domain.StatusSafe {
+		t.Errorf("update: problem %q status %s", r.ProblemCode, r.Status)
+	}
+
+	// Room again: the download is released and finishes; the update runs.
+	g.hold("owner0/repo0", false)
+	g.hold("new/star", false)
+	w.free.Store(500 * gb)
+	waitFor(t, "the download kept", 20*time.Second, func() bool { return repoNamed(t, s, "new/star").Status == domain.StatusSafe })
+	if prob := s.UpdateNow(ctx, []int64{upd.ID}); prob != nil {
+		t.Fatal(prob)
+	}
+	waitFor(t, "the problem cleared", 10*time.Second, func() bool { sum, _ := s.Summary(ctx); return sum.Problem == nil })
+}

@@ -323,7 +323,8 @@ func (v *openVault) start(w index.Work, class int, now time.Time) bool {
 		return true
 	}
 	v.s.changed(rev, w.RepoID)
-	jctx, cancel := context.WithCancel(v.ctx)
+	jctx, cancelCause := context.WithCancelCause(v.ctx)
+	cancel := func() { cancelCause(context.Canceled) }
 	v.mu.Lock()
 	adds := int64(0)
 	if kind == "download" {
@@ -335,6 +336,7 @@ func (v *openVault) start(w index.Work, class int, now time.Time) bool {
 	go func() {
 		defer v.wg.Done()
 		defer res.Release()
+		go v.watchDisk(jctx, cancelCause)
 		defer func() {
 			v.mu.Lock()
 			if j, ok := v.active[w.RepoID]; ok {

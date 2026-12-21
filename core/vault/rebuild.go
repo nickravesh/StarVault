@@ -267,6 +267,9 @@ func (v *openVault) learnCopies() {
 func (s *Service) RebuildIndex(ctx context.Context) (VaultInfo, *domain.Problem) {
 	vaultPath := ""
 	if v, _ := s.vault(); v != nil {
+		if mode, _ := v.modeNow(); mode == modeMissing {
+			return VaultInfo{}, v.writable()
+		}
 		vaultPath = v.path
 		s.closeVault()
 	} else {

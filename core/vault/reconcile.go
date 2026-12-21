@@ -49,18 +49,36 @@ func (v *openVault) run() {
 	defer v.wg.Done()
 	t := time.NewTicker(v.s.cfg.Recheck)
 	defer t.Stop()
+	// A missing vault is looked for more often than the pass runs.
+	poll := time.NewTicker(v.s.cfg.MissingPoll)
+	defer poll.Stop()
 	last := time.Now()
 	for {
 		v.pass()
+		if !v.waitNext(t, poll, &last) {
+			return
+		}
+	}
+}
+
+// waitNext waits for the next reason for a pass; false when stopping.
+func (v *openVault) waitNext(t, poll *time.Ticker, last *time.Time) bool {
+	for {
 		select {
 		case <-v.ctx.Done():
-			return
+			return false
+		case <-poll.C:
+			if mode, _ := v.modeNow(); mode != "" {
+				return true
+			}
 		case <-v.wake:
+			return true
 		case now := <-t.C:
-			if slept(last, now, v.s.cfg.Recheck) {
+			if slept(*last, now, v.s.cfg.Recheck) {
 				v.woke()
 			}
-			last = now
+			*last = now
+			return true
 		}
 	}
 }
@@ -75,11 +93,13 @@ func slept(last, now time.Time, tick time.Duration) bool {
 }
 
 // woke clears what sleeping made stale: an offline pause (DNS often fails
-// for a moment after wake) and the hourly star check, which runs now.
+// for a moment after wake), the wait before looking for a missing vault,
+// and the hourly star check, which runs now.
 func (v *openVault) woke() {
 	srcs, _ := v.db.Sources(v.ctx)
 	v.mu.Lock()
 	v.offlineUntil = time.Time{}
+	v.modeCheck = time.Time{} // a drive is often reconnected during sleep
 	for _, src := range srcs {
 		v.listAt[src.ID] = time.Time{}
 	}
@@ -98,6 +118,10 @@ func (v *openVault) pass() {
 		v.lastSlow = now
 	}
 	v.mu.Unlock()
+	// A vault that's missing or in use elsewhere is read-only: no work.
+	if v.checkMode(now, slow) {
+		return
+	}
 	if slow {
 		v.heartbeat(now)
 		// Bookkeeping that needs no network runs even while paused.

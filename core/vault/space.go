@@ -18,7 +18,7 @@ import (
 // SetSpaceLimit sets the vault's space limit in bytes; 0 means none. Repos
 // waiting for the old limit are looked at again.
 func (s *Service) SetSpaceLimit(ctx context.Context, limit int64) *domain.Problem {
-	v, prob := s.vault()
+	v, prob := s.writableVault()
 	if prob != nil {
 		return prob
 	}

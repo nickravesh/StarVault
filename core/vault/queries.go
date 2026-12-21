@@ -35,6 +35,12 @@ type Summary struct {
 	// FullPassHours is how long checking every star takes when the hourly
 	// budget is too small to read every page each hour; 0 otherwise.
 	FullPassHours int `json:"fullPassHours"`
+	// Mode is "" normally. "missing": the vault's drive isn't connected
+	// (Drive names it); "lockedElsewhere": StarVault on Holder uses it.
+	// Either way the library is read-only.
+	Mode   string `json:"mode"`
+	Holder string `json:"holder,omitempty"`
+	Drive  string `json:"drive,omitempty"`
 }
 
 // DiskState is the vault volume's space.
@@ -77,7 +83,11 @@ func (s *Service) Summary(ctx context.Context) (Summary, *domain.Problem) {
 		g := *v.quitGap
 		sum.CatchingUp = &g
 	}
+	sum.Mode, sum.Holder = v.mode, v.holder
 	v.mu.Unlock()
+	if sum.Mode == modeMissing {
+		sum.Drive = vaultDrive(v.path)
+	}
 	sum.FullPassHours = v.fullPassHours(ctx)
 	sort.Slice(sum.Active, func(i, j int) bool { return sum.Active[i] < sum.Active[j] })
 	sort.Slice(sum.Listings, func(i, j int) bool { return sum.Listings[i].SourceID < sum.Listings[j].SourceID })
@@ -180,6 +190,12 @@ func (s *Service) keptPath(ctx context.Context, id int64) (string, *domain.Probl
 	}
 	if rv.Path == "" || rv.UpdatedAt.IsZero() {
 		return "", domain.NewProblem(domain.CodeOpenFailed, domain.ScopeRepo, "This repo isn't downloaded yet.", "")
+	}
+	// A vault in use elsewhere can still be read; a missing one can't.
+	if v, _ := s.vault(); v != nil {
+		if mode, _ := v.modeNow(); mode == modeMissing {
+			return "", v.writable()
+		}
 	}
 	return rv.Path, nil
 }

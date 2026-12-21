@@ -289,6 +289,15 @@ func (v *openVault) failed(ctx context.Context, w index.Work, err error) {
 		// The disk watch stopped it: not the repo's fault (§3.7).
 		p = diskProblem(nr)
 	}
+	// A vault that went away (a drive unplugged) fails every operation:
+	// not the repos' fault, so nothing is recorded against them.
+	if !v.present() {
+		if rev, err := v.db.CancelOperation(bg, w.RepoID); err == nil {
+			v.s.changed(rev, w.RepoID)
+		}
+		v.goMissing()
+		return
+	}
 	switch {
 	case ctx.Err() != nil && (p == nil || p.Code != domain.CodeDiskMargin):
 		// Quitting, paused or cancelled: not a failure of the repo.

@@ -12,7 +12,7 @@ import (
 // its history and continues. The disk margin still applies: a download that
 // doesn't fit waits for room like any other.
 func (s *Service) Allow(ctx context.Context, ids []int64, h domain.History) *domain.Problem {
-	v, prob := s.vault()
+	v, prob := s.writableVault()
 	if prob != nil {
 		return prob
 	}
@@ -46,7 +46,7 @@ func (s *Service) Allow(ctx context.Context, ids []int64, h domain.History) *dom
 // fetches every earlier version, so until it succeeds the repo stays
 // current version only, and cancelling or a failure changes nothing.
 func (s *Service) GetFullHistory(ctx context.Context, ids []int64) *domain.Problem {
-	v, prob := s.vault()
+	v, prob := s.writableVault()
 	if prob != nil {
 		return prob
 	}
@@ -74,7 +74,7 @@ func (s *Service) GetFullHistory(ctx context.Context, ids []int64) *domain.Probl
 // returns the repo to Needs your OK (spec §3.3); or it stops getting a
 // repo's full history, which stays current version only.
 func (s *Service) Cancel(ctx context.Context, id int64) *domain.Problem {
-	v, prob := s.vault()
+	v, prob := s.writableVault()
 	if prob != nil {
 		return prob
 	}

@@ -120,6 +120,16 @@ type openVault struct {
 	pausedUntil  time.Time
 	lastSlow     time.Time
 	diskNotedAt  time.Time
+	// id is the vault's id, which never changes; file is guarded by mu.
+	id string
+	// lock is this computer's hold on the vault; nil in a read-only mode.
+	lock *vaultLock
+	// mode is "", modeMissing or modeLockedElsewhere; holder names the
+	// computer using the vault, and modeCheck is when the way back was
+	// last tried.
+	mode      string
+	holder    string
+	modeCheck time.Time
 	// quitGap is set while catching up after StarVault wasn't running.
 	quitGap  *QuitGap
 	caughtUp bool // a star list was read since opening
@@ -266,9 +276,21 @@ func (s *Service) CreateVaultWithLimit(ctx context.Context, path, login string, 
 	vf.Thresholds.FullHistoryMaxKB = domain.FullHistoryMaxKB
 	vf.Thresholds.CurrentOnlyMaxKB = domain.CurrentOnlyMaxKB
 	vf.SpaceLimitBytes = max(spaceLimit, 0)
+	vf.LastUsed = &lastUsed{Machine: s.cfg.Machine, At: vf.CreatedAt}
 	if err := writeVaultFile(clean, vf); err != nil {
 		return VaultInfo{}, domain.Internal(err)
 	}
+	lock, holder, err := s.takeLock(clean)
+	if err != nil || holder != nil {
+		return VaultInfo{}, domain.NewProblem(domain.CodeInvalidPath, domain.ScopeVault,
+			"StarVault can't write to the vault folder. Check that the drive isn't read-only.", fmt.Sprint(err))
+	}
+	started := false
+	defer func() {
+		if !started {
+			lock.release()
+		}
+	}()
 	_ = os.WriteFile(filepath.Join(clean, ".starvault", "README.txt"), []byte(readme), 0o644)
 
 	db, err := index.Open(s.indexFor(vf.ID))
@@ -305,7 +327,9 @@ func (s *Service) CreateVaultWithLimit(ctx context.Context, path, login string, 
 		db.Close()
 		return VaultInfo{}, domain.Internal(err)
 	}
-	return s.start(ctx, clean, vf, db)
+	info, prob := s.start(ctx, clean, vf, db, lock, "", "")
+	started = prob == nil
+	return info, prob
 }
 
 // OpenLastVault reopens the vault used last time. With no vault yet, it
@@ -350,6 +374,13 @@ func hasSource(vf vaultFile, githubUserID int64) bool {
 func (s *Service) openAt(ctx context.Context, path string, add *domain.Profile) (VaultInfo, *domain.Problem) {
 	b, err := os.ReadFile(filepath.Join(path, ".starvault", "vault.json"))
 	if err != nil {
+		// A vault on a drive that isn't connected opens read-only from this
+		// computer's index, and resumes when the drive is back (spec §4).
+		if st := s.readSettings(); st.LastVaultID != "" && filepath.Clean(st.LastVault) == filepath.Clean(path) {
+			if _, serr := os.Stat(s.indexFor(st.LastVaultID)); serr == nil {
+				return s.openMissing(ctx, path, st.LastVaultID)
+			}
+		}
 		p := domain.NewProblem(domain.CodeVaultMissing, domain.ScopeVault,
 			fmt.Sprintf("StarVault can't find your vault at %s. If it's on a drive, connect it.", path), err.Error())
 		p.Retry = domain.Retry{Kind: "user"}
@@ -363,9 +394,26 @@ func (s *Service) openAt(ctx context.Context, path string, add *domain.Profile) 
 	if vf.Format > vaultFormat {
 		return VaultInfo{}, domain.NewProblem(domain.CodeVaultNewer, domain.ScopeVault, "This vault was used by a newer StarVault. Update the app to open it.", fmt.Sprintf("format %d", vf.Format))
 	}
+	// Nothing in the vault folder is written until its lock is ours: in
+	// use elsewhere, the library opens read-only.
+	lock, holder, err := s.takeLock(path)
+	if err != nil {
+		return VaultInfo{}, domain.NewProblem(domain.CodeInvalidPath, domain.ScopeVault,
+			"StarVault can't write to the vault folder. Check that the drive isn't read-only.", err.Error())
+	}
+	if holder != nil && add != nil {
+		return VaultInfo{}, domain.NewProblem(domain.CodeVaultInUse, domain.ScopeVault,
+			fmt.Sprintf("This vault is in use by StarVault on %s.", holder.Machine), "")
+	}
+	fail := func(p *domain.Problem) (VaultInfo, *domain.Problem) {
+		if lock != nil {
+			lock.release()
+		}
+		return VaultInfo{}, p
+	}
 	db, fresh, prob := s.openIndex(path, vf.ID)
 	if prob != nil {
-		return VaultInfo{}, prob
+		return fail(prob)
 	}
 	now := s.cfg.Now()
 	// The vault folder is the record of its sources; a fresh index (a new
@@ -374,7 +422,7 @@ func (s *Service) openAt(ctx context.Context, path string, add *domain.Profile) 
 		vf.Sources = append(vf.Sources, fileSource{Kind: domain.SourceStars, Login: add.Login, GitHubUserID: add.ID})
 		if err := writeVaultFile(path, vf); err != nil {
 			db.Close()
-			return VaultInfo{}, domain.Internal(err)
+			return fail(domain.Internal(err))
 		}
 	}
 	for _, fs := range vf.Sources {
@@ -383,7 +431,7 @@ func (s *Service) openAt(ctx context.Context, path string, add *domain.Profile) 
 		}
 		if _, err := db.EnsureStarSource(ctx, fs.GitHubUserID, fs.Login, now); err != nil {
 			db.Close()
-			return VaultInfo{}, domain.Internal(err)
+			return fail(domain.Internal(err))
 		}
 	}
 	// A vault new to this index (another computer's, or a rebuild) is
@@ -395,21 +443,30 @@ func (s *Service) openAt(ctx context.Context, path string, add *domain.Profile) 
 	// Whatever was running when StarVault stopped is recomputed from facts.
 	if _, err := db.ClearOperations(ctx); err != nil {
 		db.Close()
-		return VaultInfo{}, domain.Internal(err)
+		return fail(domain.Internal(err))
 	}
 	elsewhere := vf.LastUsed
-	vf.LastUsed = &lastUsed{Machine: machineName(), At: now.UTC()}
-	if err := writeVaultFile(path, vf); err != nil {
-		db.Close()
-		return VaultInfo{}, domain.Internal(err)
+	if lock != nil {
+		vf.LastUsed = &lastUsed{Machine: s.cfg.Machine, At: now.UTC()}
+		if err := writeVaultFile(path, vf); err != nil {
+			db.Close()
+			return fail(domain.Internal(err))
+		}
+		sweepStaging(path)
 	}
 	// Disk holds are retried once per launch.
 	_, _, _ = db.ReleaseHolds(ctx, domain.HoldDisk)
-	sweepStaging(path)
 	_ = s.updateSettings(func(st *settings) { st.LastVault, st.LastVaultID = path, vf.ID })
 	gap := notePausedWhileQuit(ctx, db, now, s.cfg.ListEvery)
-	info, prob := s.start(ctx, path, vf, db)
+	mode, held := "", ""
+	if holder != nil {
+		mode, held = modeLockedElsewhere, holder.Machine
+	}
+	info, prob := s.start(ctx, path, vf, db, lock, mode, held)
 	if prob != nil {
+		if lock != nil {
+			lock.release()
+		}
 		return info, prob
 	}
 	if v, _ := s.vault(); v != nil {
@@ -422,13 +479,31 @@ func (s *Service) openAt(ctx context.Context, path string, add *domain.Profile) 
 			v.wg.Add(1)
 			go v.learnCopies()
 			args := map[string]any{"found": found}
-			if elsewhere != nil && elsewhere.Machine != "" && elsewhere.Machine != machineName() {
+			if elsewhere != nil && elsewhere.Machine != "" && elsewhere.Machine != s.cfg.Machine {
 				args["machine"], args["at"] = elsewhere.Machine, elsewhere.At
 			}
 			v.activity("vaultOpened", 0, 0, args)
 		}
 	}
 	return info, prob
+}
+
+// openMissing opens a vault whose folder can't be reached, from this
+// computer's index: the library shows, read-only, and the vault is looked
+// for every few seconds.
+func (s *Service) openMissing(ctx context.Context, path, id string) (VaultInfo, *domain.Problem) {
+	db, err := index.Open(s.indexFor(id))
+	if err != nil {
+		p := domain.NewProblem(domain.CodeVaultMissing, domain.ScopeVault,
+			fmt.Sprintf("StarVault can't find your vault at %s. If it's on a drive, connect it.", path), err.Error())
+		p.Actions = []string{"tryAgain", "chooseAnother"}
+		return VaultInfo{}, p
+	}
+	if _, err := db.ClearOperations(ctx); err != nil {
+		db.Close()
+		return VaultInfo{}, domain.Internal(err)
+	}
+	return s.start(ctx, path, vaultFile{ID: id}, db, nil, modeMissing, "")
 }
 
 // QuitGap is a time StarVault wasn't running, so updates were paused.
@@ -450,7 +525,7 @@ func notePausedWhileQuit(ctx context.Context, db *index.DB, now time.Time, every
 }
 
 // start makes a vault the open one and starts its reconciler.
-func (s *Service) start(ctx context.Context, path string, vf vaultFile, db *index.DB) (VaultInfo, *domain.Problem) {
+func (s *Service) start(ctx context.Context, path string, vf vaultFile, db *index.DB, lock *vaultLock, mode, holder string) (VaultInfo, *domain.Problem) {
 	git, err := s.cfg.NewGit(path)
 	if err != nil {
 		db.Close()
@@ -462,12 +537,13 @@ func (s *Service) start(ctx context.Context, path string, vf vaultFile, db *inde
 	}
 	vctx, cancel := context.WithCancel(context.Background())
 	now := s.cfg.Now()
-	v := &openVault{s: s, path: path, file: vf, db: db, git: git, disk: s.cfg.NewDisk(path),
+	v := &openVault{s: s, path: path, id: vf.ID, file: vf, db: db, git: git, disk: s.cfg.NewDisk(path),
 		ctx: vctx, cancel: cancel, wake: make(chan struct{}, 1),
 		conc:     newAIMD(s.cfg.Workers, s.cfg.MaxWorkers, s.cfg.AIMDStep, now),
 		listings: map[int64]*ListingState{}, listing: map[int64]bool{}, listAt: map[int64]time.Time{},
 		suspectNoted: map[int64]time.Time{}, active: map[int64]*job{}, probing: map[int64]bool{}, locked: map[int64]bool{},
-		requested: map[int64]bool{}, diskNeed: map[int64]int64{}}
+		requested: map[int64]bool{}, diskNeed: map[int64]int64{},
+		lock: lock, mode: mode, holder: holder, modeCheck: now}
 	if st := s.readSettings(); now.Before(st.PausedUntil) {
 		v.pausedUntil = st.PausedUntil
 	}
@@ -511,7 +587,7 @@ func (s *Service) VaultInfo(ctx context.Context) (VaultInfo, *domain.Problem) {
 	if err != nil {
 		return VaultInfo{}, domain.Internal(err)
 	}
-	return VaultInfo{ID: v.file.ID, Path: v.path, Name: filepath.Base(v.path), Sources: srcs, SpaceLimit: v.spaceLimit(), UsedBytes: used}, nil
+	return VaultInfo{ID: v.id, Path: v.path, Name: filepath.Base(v.path), Sources: srcs, SpaceLimit: v.spaceLimit(), UsedBytes: used}, nil
 }
 
 // close stops the vault's work and closes its index.
@@ -519,7 +595,14 @@ func (v *openVault) close() error {
 	v.cancel()
 	v.wg.Wait()
 	_ = v.db.SetMeta(context.Background(), "last_running_at", v.s.cfg.Now().UTC().Format(time.RFC3339))
-	v.snapshot(true)
+	v.mu.Lock()
+	lock := v.lock
+	v.lock = nil
+	v.mu.Unlock()
+	if lock != nil {
+		v.snapshot(true)
+		lock.release()
+	}
 	return v.db.Close()
 }
 

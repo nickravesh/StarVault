@@ -557,6 +557,8 @@
             act(() => VS.MoveFolder(id));
           }}
           free={summary?.disk.free ?? 0}
+          readOnly={!!summary?.mode}
+          missing={summary?.mode === "missing"}
           onallow={(h) => {
             const id = selected!.id;
             act(() => VS.Allow([id], h));

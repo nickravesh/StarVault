@@ -37,7 +37,7 @@ type RemoveResult struct {
 // question to ask, and removes nothing.
 func (s *Service) Remove(ctx context.Context, ids []int64, confirmed bool) (RemoveResult, *domain.Problem) {
 	res := RemoveResult{Removed: []int64{}, Names: []string{}}
-	v, prob := s.vault()
+	v, prob := s.writableVault()
 	if prob != nil {
 		return res, prob
 	}
@@ -246,7 +246,7 @@ func (s *Service) Removed(ctx context.Context) ([]index.Removal, *domain.Problem
 // rename back to their folder, or to a free name if that's taken now. A
 // repo whose files are gone downloads again, unless GitHub no longer has it.
 func (s *Service) Restore(ctx context.Context, ids []int64) *domain.Problem {
-	v, prob := s.vault()
+	v, prob := s.writableVault()
 	if prob != nil {
 		return prob
 	}
@@ -312,7 +312,7 @@ func (v *openVault) restore(ctx context.Context, r index.Removal) *domain.Proble
 // repos named, and only from the Removed area: the one deletion of a copy
 // StarVault does because the user asked (principle 12).
 func (s *Service) DeletePermanently(ctx context.Context, ids []int64) *domain.Problem {
-	v, prob := s.vault()
+	v, prob := s.writableVault()
 	if prob != nil {
 		return prob
 	}
@@ -346,7 +346,7 @@ type EmptyResult struct {
 // ones stay until they're deleted permanently one by one.
 func (s *Service) EmptyRemoved(ctx context.Context) (EmptyResult, *domain.Problem) {
 	var res EmptyResult
-	v, prob := s.vault()
+	v, prob := s.writableVault()
 	if prob != nil {
 		return res, prob
 	}
@@ -440,7 +440,7 @@ func (v *openVault) present() bool {
 		return false
 	}
 	var vf vaultFile
-	return json.Unmarshal(b, &vf) == nil && vf.ID == v.file.ID
+	return json.Unmarshal(b, &vf) == nil && vf.ID == v.id
 }
 
 // checkFolders notices folders changed by hand (system design §3.9) and
@@ -537,6 +537,11 @@ func (v *openVault) missingFolder(k index.KeptFolder, now time.Time, found func(
 			}
 			return
 		}
+	}
+	// A vault whose drive went away mid-check looks like every folder was
+	// deleted: look again just before deciding.
+	if !v.present() {
+		return
 	}
 	if rev, err := v.db.MarkRemoved(v.ctx, k.ID, index.RemovedMissing, now); err == nil {
 		v.s.changed(rev, k.ID)

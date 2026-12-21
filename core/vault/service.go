@@ -93,6 +93,15 @@ type Config struct {
 	OversizeMinBytes int64
 	// DiskWatchEvery is how often free space is checked during an operation.
 	DiskWatchEvery time.Duration
+	// Machine names this computer in the vault lock and in "Opened a vault
+	// last used on …"; tests give two Services different names.
+	Machine string
+	// MissingPoll is how often a missing vault is looked for, LockRetry how
+	// often a vault in use elsewhere is tried again, and LockStale how old
+	// another computer's heartbeat must be before its lock is ignored.
+	MissingPoll time.Duration
+	LockRetry   time.Duration
+	LockStale   time.Duration
 	// RemovedKeep is how long ordinary removed repos stay in Removed before
 	// they go to the Trash, which Trash does (platform.Trash unless set).
 	RemovedKeep time.Duration
@@ -116,6 +125,9 @@ type Service struct {
 	events  chan Event
 	notices chan notice
 	done    chan struct{}
+	// instance tells this Service's vault lock from any other's, even in
+	// the same process.
+	instance string
 }
 
 // New returns a Service with no vault open.
@@ -145,6 +157,12 @@ func New(cfg Config) *Service {
 	def(&cfg.NotifyDelay, 2*time.Second)
 	def(&cfg.DiskWatchEvery, domain.DiskWatchEvery)
 	def(&cfg.RemovedKeep, domain.RemovedKeep)
+	def(&cfg.MissingPoll, domain.MissingPoll)
+	def(&cfg.LockRetry, domain.LockRetry)
+	def(&cfg.LockStale, domain.LockStaleAfter)
+	if cfg.Machine == "" {
+		cfg.Machine = machineName()
+	}
 	if cfg.Trash == nil {
 		cfg.Trash = platform.Trash
 	}
@@ -158,7 +176,7 @@ func New(cfg Config) *Service {
 		cfg.NewDisk = func(p string) Disk { return diskguard.New(p) }
 	}
 	s := &Service{cfg: cfg, ests: map[string]*estimate{}, events: make(chan Event, 256), done: make(chan struct{}),
-		notices: make(chan notice, 64)}
+		notices: make(chan notice, 64), instance: newInstance()}
 	go s.dispatch()
 	go s.notifier()
 	return s

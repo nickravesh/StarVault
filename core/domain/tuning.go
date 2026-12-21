@@ -122,6 +122,9 @@ const (
 
 	// MissingPoll is how often a missing vault is looked for (spec §4).
 	MissingPoll = 5 * time.Second
+	// LockRetry is how often a vault in use by another computer is tried
+	// again (system design §3.9).
+	LockRetry = time.Minute
 )
 
 // RetryBackoff is how long a failed repo waits before its next attempt:

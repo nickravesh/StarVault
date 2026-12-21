@@ -22,6 +22,10 @@
     problem: Problem | null;
     /** free space on the vault's disk, for a held repo's figures */
     free: number;
+    /** the vault is read-only: in use elsewhere, or its drive missing */
+    readOnly: boolean;
+    /** the vault's folder can't be reached */
+    missing: boolean;
     onopen: () => void;
     onreveal: () => void;
     ongithub: () => void;
@@ -42,6 +46,8 @@
     hint,
     problem,
     free,
+    readOnly,
+    missing,
     onopen,
     onreveal,
     ongithub,
@@ -103,7 +109,7 @@
   {#if removed}
     <div class="bg-background rounded-md border px-2.5 py-2" aria-live="polite">
       <span class="font-medium">Removed</span>. It waits in View → Removed until you restore or delete it.
-      <div class="mt-1.5"><Button size="sm" variant="outline" onclick={onrestore}>Restore</Button></div>
+      <div class="mt-1.5"><Button size="sm" variant="outline" disabled={readOnly} onclick={onrestore}>Restore</Button></div>
     </div>
   {:else}
   <div class="bg-background rounded-md border px-2.5 py-2" aria-live="polite">
@@ -112,29 +118,41 @@
     {#each extra as c (c.text)}
       <p class="m-0 mt-1.5">{c.text}</p>
       {#if c.action === "switch"}
-        <Button size="sm" variant="outline" class="mt-1.5" disabled={repo.downloading} onclick={onswitch}>Switch to GitHub's version</Button>
+        <Button size="sm" variant="outline" class="mt-1.5" disabled={readOnly || repo.downloading} onclick={onswitch}>Switch to GitHub's version</Button>
       {:else if c.action === "move"}
-        <Button size="sm" variant="outline" class="mt-1.5" disabled={repo.downloading} onclick={onmove}>Move folder</Button>
+        <Button size="sm" variant="outline" class="mt-1.5" disabled={readOnly || repo.downloading} onclick={onmove}>Move folder</Button>
       {/if}
     {/each}
     {#if failing}
-      <Button size="sm" variant="outline" class="mt-1.5" onclick={onupdate}>Try again</Button>
+      <Button size="sm" variant="outline" class="mt-1.5" disabled={readOnly} onclick={onupdate}>Try again</Button>
     {/if}
     {#if allowable && repo.hold === Hold.HoldRunaway}
-      <Button size="sm" variant="outline" class="mt-1.5" onclick={() => onallow(repo.history)}>Keep updating</Button>
+      <Button size="sm" variant="outline" class="mt-1.5" disabled={readOnly} onclick={() => onallow(repo.history)}>Keep updating</Button>
     {:else if allowable}
       <div class="mt-1.5 flex flex-col items-start gap-1.5">
-        <Button size="sm" variant="outline" class="h-auto max-w-full py-1.5 whitespace-normal" onclick={() => onallow(History.HistoryFull)}>
+        <Button
+          size="sm"
+          variant="outline"
+          class="h-auto max-w-full py-1.5 whitespace-normal"
+          disabled={readOnly}
+          onclick={() => onallow(History.HistoryFull)}
+        >
           Download full history (≈{bytes(repo.estimates.fullBytes)})
         </Button>
-        <Button size="sm" variant="outline" class="h-auto max-w-full py-1.5 whitespace-normal" onclick={() => onallow(History.HistoryCurrent)}>
+        <Button
+          size="sm"
+          variant="outline"
+          class="h-auto max-w-full py-1.5 whitespace-normal"
+          disabled={readOnly}
+          onclick={() => onallow(History.HistoryCurrent)}
+        >
           Download current version only (≈{bytes(repo.estimates.currentBytes)})
         </Button>
       </div>
     {:else if cancellable}
-      <Button size="sm" variant="outline" class="mt-1.5" onclick={oncancel}>Cancel</Button>
+      <Button size="sm" variant="outline" class="mt-1.5" disabled={readOnly} onclick={oncancel}>Cancel</Button>
     {:else if upgradable}
-      <Button size="sm" variant="outline" class="mt-1.5" disabled={repo.downloading} onclick={onfullhistory}>
+      <Button size="sm" variant="outline" class="mt-1.5" disabled={readOnly || repo.downloading} onclick={onfullhistory}>
         Get full history (≈{bytes(Math.max(repo.estimates.fullBytes - repo.estimates.currentBytes, 0))} more)
       </Button>
     {/if}
@@ -185,18 +203,20 @@
   </dl>
 
   <div class="flex flex-col gap-1.5">
-    <Button size="sm" disabled={!kept} onclick={onopen} title="Return">
+    <Button size="sm" disabled={!kept || missing} onclick={onopen} title="Return">
       {openLabel}
     </Button>
-    <Button size="sm" variant="outline" disabled={!kept} onclick={onreveal} title="{keys.alt}{keys.mod}R">
+    <Button size="sm" variant="outline" disabled={!kept || missing} onclick={onreveal} title="{keys.alt}{keys.mod}R">
       Show in {fileManager}
     </Button>
     <Button size="sm" variant="ghost" onclick={ongithub}>View on GitHub</Button>
     {#if kept && !failing && repo.status !== Status.StatusGone}
-      <Button size="sm" variant="ghost" disabled={repo.downloading} onclick={onupdate} title="{keys.mod}R">Update now</Button>
+      <Button size="sm" variant="ghost" disabled={readOnly || repo.downloading} onclick={onupdate} title="{keys.mod}R"
+        >Update now</Button
+      >
     {/if}
     {#if !removed}
-      <Button size="sm" variant="ghost" onclick={onremove} title="{keys.mod}{keys.del}">Remove</Button>
+      <Button size="sm" variant="ghost" disabled={readOnly} onclick={onremove} title="{keys.mod}{keys.del}">Remove</Button>
     {/if}
   </div>
   {#if problem}

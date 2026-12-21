@@ -36,6 +36,9 @@ const (
 	// CodeIndexCorrupt means this computer's index of the vault is damaged;
 	// Rebuild index makes a new one from the vault folder.
 	CodeIndexCorrupt = "index.corrupt"
+	// CodeVaultInUse means StarVault on another computer has the vault open;
+	// this one shows the library read-only until it's free.
+	CodeVaultInUse   = "vault.inUse"
 	CodeNoVault      = "vault.none"
 	CodeRepoNotFound = "repo.notFound"
 	CodeOpenFailed   = "open.failed"

@@ -22,7 +22,7 @@ import (
 // ("Try again" in the detail pane, ⌘R), or with no ids every repo and every
 // star list (⇧⌘R). Updates paused by the user resume.
 func (s *Service) UpdateNow(ctx context.Context, ids []int64) *domain.Problem {
-	v, prob := s.vault()
+	v, prob := s.writableVault()
 	if prob != nil {
 		return prob
 	}
@@ -150,7 +150,7 @@ func problemOf(err error) *domain.Problem {
 // rewrite (spec §3.8). It's safe: the old version is a preserved version,
 // and the engine refuses if the folder has changes or commits of the user's.
 func (s *Service) SwitchToGitHubsVersion(ctx context.Context, id int64) *domain.Problem {
-	v, prob := s.vault()
+	v, prob := s.writableVault()
 	if prob != nil {
 		return prob
 	}
@@ -177,7 +177,7 @@ func (s *Service) SwitchToGitHubsVersion(ctx context.Context, id int64) *domain.
 // called x/y · Move folder"). The folder keeps working the same; only its
 // place in the vault changes.
 func (s *Service) MoveFolder(ctx context.Context, id int64) *domain.Problem {
-	v, prob := s.vault()
+	v, prob := s.writableVault()
 	if prob != nil {
 		return prob
 	}

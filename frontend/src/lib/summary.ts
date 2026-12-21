@@ -35,6 +35,17 @@ export function summaryLine(s: Summary, samples: Sample[], now: number, firstRun
   const listing = s.listings.find((l) => !l.done);
   const checked = c.lastCheckedAt ? relTime(c.lastCheckedAt, now) : "";
 
+  // A read-only vault (system design §3.9, spec §4) says so first.
+  if (s.mode === "missing") {
+    return {
+      text: s.drive
+        ? `${s.drive} isn't connected. Updates resume when it is.`
+        : `StarVault can't find your vault at ${s.vault.path}. Updates resume when it's back.`,
+    };
+  }
+  if (s.mode === "lockedElsewhere") {
+    return { text: `This vault is in use by StarVault on ${s.holder}. It opens here when that StarVault quits.` };
+  }
   const paused = pausedUntil(s, now);
   if (paused) return { text: `Paused until ${paused}`, actions: [{ label: "Resume", resume: true }] };
   if (s.offline) {

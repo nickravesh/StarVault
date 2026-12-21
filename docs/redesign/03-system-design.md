@@ -602,7 +602,7 @@ There are no plugins and no in-app scripting.
   - symlink escapes, and a tree bomb.
 - **The git fixture suite doubles as the check of git assumptions K1–K10** ([assumptions.md](assumptions.md#3-gits-behaviour-experiment-e5)). There's no separate git experiment.
 - **A scenario test for every edge case in the brief.** §10 is the traceability table.
-- **Migrations:** fixtures for every past `schema_version`, plus importing a prototype `~/.starvault` and opening a vault from a snapshot.
+- **Migrations:** fixtures for every past `schema_version`, and opening a vault from a snapshot. (No prototype import: the prototype was never published.)
 - **UI:** component tests for every state in spec §4, sanitiser tests against an XSS corpus, automated accessibility checks, and keyboard-only flows.
 - **End to end:** the real app with a sandboxed home folder and the GitHub and git hosts redirected to local fixtures, in test builds only. This generalises the sandboxed-`HOME` trick from onboarding ([development.md](../development.md#running-the-app)). It runs on macOS, Windows and Linux.
 - **CI gates:** core tests, UI tests, type checks that exclude generated code (the prototype had 99 false `svelte-check` errors), `govulncheck`, the licence check, and E2E smoke on all three OSes.

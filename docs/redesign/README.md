@@ -29,7 +29,7 @@ You type your GitHub username once. From then on, every repo you star arrives in
 | [decisions/](decisions/) | Ten decision records, each comparing options honestly with the current stack |
 | [design-log.md](design-log.md) | Phase 4 critique tests, four independent critics, the changes they caused (D1–D35), the owner's second-round decisions (D36–D42), and rejected and cut ideas |
 | [assumptions.md](assumptions.md) | Every untested assumption, with the working answer the design uses, how sure it is, what happens if it's wrong, and how to verify it later |
-| [04-roadmap.md](04-roadmap.md) | Migration (including importing a prototype vault), phases starting from the thinnest slice, and risks with their cheapest experiments |
+| [04-roadmap.md](04-roadmap.md) | How the rebuild replaces the prototype (never published, so no user data moves), phases starting from the thinnest slice, and risks with their cheapest experiments |
 
 ## The decisions that matter most
 

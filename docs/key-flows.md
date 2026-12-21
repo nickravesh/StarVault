@@ -163,7 +163,7 @@ With a fresh data folder there's no index for that vault id, so `index.Open` cre
 
 Adoption runs before the disk reservation, so a vault on a nearly full disk is still recognised (phase 1 reserved first). It also quietly records a copy that was renamed into place just before a crash, before `FinishDownload` could run (**Inferred**: such a folder has a sidecar and isn't in the index).
 
-A folder without a sidecar, such as a clone made by the prototype or by hand, isn't adopted. A new download then goes to `owner/repo (2)` next to it, because `chooseFolder` skips folders that exist on disk (`core/vault/folders.go:54`). And a non-empty folder without `vault.json` can't be chosen as a vault at all (`validateVaultPath`, `core/vault/create.go:138`). Importing prototype vaults is planned for phase 3 ([roadmap](redesign/04-roadmap.md#moving-existing-users-and-data)).
+A folder without a sidecar, such as a clone made by hand, isn't adopted. A new download then goes to `owner/repo (2)` next to it, because `chooseFolder` skips folders that exist on disk (`core/vault/folders.go:54`). And a non-empty folder without `vault.json` can't be chosen as a vault at all (`validateVaultPath`, `core/vault/create.go:138`). Importing prototype vaults is planned for phase 3 ([roadmap](redesign/04-roadmap.md#moving-existing-users-and-data)).
 
 **Tests:** `TestReopenExistingVaultFolder` (`core/vault/vault_test.go:354`) builds a 3-repo vault, then points a fresh data folder at it twice, once through `CreateVault` and once through `OpenVault` with no login. Both times it checks that the vault id is kept, all 3 repos turn Safe, and no `(2)` folder appears.
 

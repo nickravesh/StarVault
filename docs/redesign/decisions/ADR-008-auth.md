@@ -33,7 +33,7 @@ A device sign-in ("enter this code on github.com") needs a registered GitHub OAu
 - **Use:** sent only to `api.github.com`. **Git transfers stay anonymous**, so the token never appears in git config, URLs, process arguments, the environment or git's error output.
 - **Expiry:** one mention in the summary line 7 days before. After expiry, StarVault works anonymously and offers **Add a new token**. Nothing breaks.
 - **Remove token** deletes it and links to GitHub's token settings to revoke it.
-- **Prototype import:** the token moves into the keychain and is removed from `config.json`. The user is told, including that older backups may still contain it.
+- **No prototype import** (owner decision, 2026-12-21): the prototype was never published, so there's no `config.json` token to move.
 
 ## Later: a sign-in app
 

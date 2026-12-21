@@ -78,7 +78,7 @@ Not built yet:
 
 | Phase | Missing |
 |---|---|
-| 3. Big and safe | Allowing a held repo (so a size or runaway hold never ends yet), the space limit, the Removed area and Restore, vault snapshots, Move vault, the vault lock, the drive-missing state, verification and weekly repack, deferring downloads on battery or metered networks, the prototype importer |
+| 3. Big and safe | Allowing a held repo (so a size or runaway hold never ends yet), the space limit, the Removed area and Restore, vault snapshots, Move vault, the vault lock, the drive-missing state, verification and weekly repack, deferring downloads on battery or metered networks |
 | 4. Breadth | More than one profile in the UI, Add repos, a GitHub token and the keychain, bulk actions and the context menu, README preview, opening preserved versions, the rest of Settings, the CLI |
 | 5. For other people | The live run against real GitHub and the dogfood week, packaging with a bundled git, signing, auto-update |
 | Later | Git LFS content, wikis, release assets, private repos, star lists as a source |

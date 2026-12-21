@@ -34,7 +34,7 @@ Where it is: `platform.DataDir()` (`core/platform/dirs.go:18`). On macOS that's 
 | `notifications` | Missing means on. `false` turns notifications off. |
 | `pausedUntil` | Set while updates are paused. Year 9999 means until resumed. |
 
-The prototype's `~/.starvault/config.json` is not read by this code. The redesign plans an importer for it in phase 3 ([roadmap](redesign/04-roadmap.md#moving-existing-users-and-data)).
+The prototype's `~/.starvault/config.json` is never read by this code. The prototype was never published, so nothing is imported from it ([roadmap](redesign/04-roadmap.md#moving-existing-users-and-data)).
 
 ## The vault folder
 

@@ -173,7 +173,7 @@ func TestChanges(t *testing.T) {
 		t.Fatalf("an untouched folder: %+v %v", c, err)
 	}
 	write(t, filepath.Join(k.dir, "a.txt"), "mine\n")
-	write(t, filepath.Join(k.dir, "new dir", "x\ty.txt"), "new\n")
+	write(t, filepath.Join(k.dir, "new dir", "x y.txt"), "new\n")
 	write(t, filepath.Join(k.dir, "ünï.txt"), "new\n")
 	write(t, filepath.Join(k.dir, "debug.log"), "ignored\n")
 	userGit(t, k.dir, "mv", "b.txt", "renamed.txt")

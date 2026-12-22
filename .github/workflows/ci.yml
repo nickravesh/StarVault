@@ -102,6 +102,7 @@ jobs:
         run: cirun test -tags production ./core/gitengine/
 
       - name: Build the app and the command line
+        id: build
         run: |
           cirun -- wails3 build
           cirun -- wails3 task cli
@@ -127,8 +128,10 @@ jobs:
       # Rebuild index, Move vault (copying) and Verify Vault Now. Then
       # breadth: everything phase 4 added, with the command line beside the
       # app and again once it has quit. Schedules run 60× faster. A
-      # development build, which has the self-test.
+      # development build, which has the self-test. This and the soak run even
+      # if the checklist failed, so one run says everything that's wrong.
       - name: First minute, living vault, big and safe, and breadth, end to end
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 30
         run: |
           go build -o "bin/fakegithub$EXE" ./tools/fakegithub
@@ -152,7 +155,7 @@ jobs:
       # of schedules): no lost refs, no stuck repos, no runaway growth. It
       # stands in for the dogfooding week until the live run (phase 5).
       - name: Soak
-        if: runner.os == 'Linux'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
         timeout-minutes: 25
         run: cirun -- go run ./tools/soak -for 10m -summary "$RUNNER_TEMP/soak.md"
 

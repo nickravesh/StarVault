@@ -53,7 +53,7 @@ func openReadmes(ctx context.Context, w *sql.DB, indexPath string) (*sql.DB, err
 	}
 	path := readmePath(indexPath)
 	open := func() (*sql.DB, string, error) {
-		db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_txlock=immediate")
+		db, err := sql.Open("sqlite", "file:"+uriPath(path)+"?_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_txlock=immediate")
 		if err != nil {
 			return nil, "", err
 		}
@@ -84,7 +84,7 @@ func openReadmes(ctx context.Context, w *sql.DB, indexPath string) (*sql.DB, err
 }
 
 // reader opens connections that read the index with the README words
-// attached.
+// attached, unless readmes is "".
 type reader struct {
 	dsn, readmes string
 }
@@ -95,6 +95,9 @@ func (r reader) Connect(ctx context.Context) (driver.Conn, error) {
 	c, err := r.Driver().Open(r.dsn)
 	if err != nil {
 		return nil, err
+	}
+	if r.readmes == "" {
+		return c, nil
 	}
 	ex, ok := c.(driver.ExecerContext)
 	if !ok {
@@ -149,7 +152,7 @@ func (db *DB) readmeIDs(ctx context.Context, tx *sql.Tx, word string) ([]int64, 
 
 // disownReadmes has openReadmes start again if the file is damaged.
 func (db *DB) disownReadmes(err error) {
-	if corrupt(err) {
+	if corrupt(err) && db.readmes != nil {
 		_, _ = db.readmes.Exec(`UPDATE owner SET uid = ''`)
 	}
 }

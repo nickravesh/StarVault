@@ -248,24 +248,7 @@ func (s *Service) Reveal(ctx context.Context, id int64) *domain.Problem {
 	return nil
 }
 
-// humanBytes formats a size for sentences, e.g. "9 GB" or "340 MB".
-func humanBytes(n int64) string {
-	const unit = 1000
-	if n < unit {
-		return itoa(n) + " bytes"
-	}
-	units := []string{"KB", "MB", "GB", "TB"}
-	f := float64(n)
-	i := -1
-	for f >= unit && i < len(units)-1 {
-		f /= unit
-		i++
-	}
-	if f >= 10 {
-		return itoa(int64(f+0.5)) + " " + units[i]
-	}
-	return strings.TrimSuffix(strings.TrimSuffix(ftoa1(f), "0"), ".") + " " + units[i]
-}
+func humanBytes(n int64) string { return domain.HumanBytes(n) }
 
 // Activity returns a page of Activity, newest first. before is the cursor
 // from the previous page, or 0 for the newest.

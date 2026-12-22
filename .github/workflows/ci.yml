@@ -101,8 +101,10 @@ jobs:
       - name: Test release-only behaviour
         run: cirun test -tags production ./core/gitengine/
 
-      - name: Build the app
-        run: cirun -- wails3 build
+      - name: Build the app and the command line
+        run: |
+          cirun -- wails3 build
+          cirun -- wails3 task cli
 
       # ADR-002's integration checklist, run without anyone at the keyboard.
       - name: Wails checklist
@@ -122,9 +124,11 @@ jobs:
       # notice and keep everything, and the window must show it in Activity
       # and switch the rewritten folder. Then big and safe: Allow, Get full
       # history, Remove and Restore, the space limit, a missing drive,
-      # Rebuild index, Move vault (copying) and Verify Vault Now. Schedules
-      # run 60× faster. A development build, which has the self-test.
-      - name: First minute, living vault, and big and safe, end to end
+      # Rebuild index, Move vault (copying) and Verify Vault Now. Then
+      # breadth: everything phase 4 added, with the command line beside the
+      # app and again once it has quit. Schedules run 60× faster. A
+      # development build, which has the self-test.
+      - name: First minute, living vault, big and safe, and breadth, end to end
         timeout-minutes: 30
         run: |
           go build -o "bin/fakegithub$EXE" ./tools/fakegithub
@@ -136,11 +140,13 @@ jobs:
           export STARVAULT_DATA_DIR="$RUNNER_TEMP/sv-data" STARVAULT_DISK_MARGIN=1GB STARVAULT_TIMESCALE=60
           export STARVAULT_DISK_EXTRA=200GB STARVAULT_MOVE_COPY=1
           export STARVAULT_SELFTEST="$RUNNER_TEMP/selftest.json" STARVAULT_SELFTEST_VAULT="$RUNNER_TEMP/sv-vault"
+          export STARVAULT_SELFTEST_CLI="$PWD/bin/starvault-cli$EXE"
           cirun -- $GUI "bin/starvault-dev$EXE"
+          cirun -- bash -c '"$0" status && "$0" path quarry && "$0" find lang:go >/dev/null && { "$0" update; test $? = 3; }' "$STARVAULT_SELFTEST_CLI"
 
       - name: Report the end-to-end run
         if: always()
-        run: cirun notice "First minute, living vault, and big and safe on ${{ runner.os }}" "$RUNNER_TEMP/selftest.md"
+        run: cirun notice "First minute, living vault, big and safe, and breadth on ${{ runner.os }}" "$RUNNER_TEMP/selftest.md"
 
       # Ten minutes of a fake GitHub that keeps changing, at 60× (ten hours
       # of schedules): no lost refs, no stuck repos, no runaway growth. It

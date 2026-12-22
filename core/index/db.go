@@ -36,6 +36,8 @@ type DB struct {
 
 	readmes *sql.DB // the README words' writer (readmes.go)
 
+	// OpenReader leaves w and readmes nil.
+
 	lists listCache // recent orders of the library
 
 	limits atomic.Pointer[domain.HistoryLimits] // SetLimits; nil for the defaults
@@ -60,7 +62,7 @@ func Open(path string) (*DB, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
-	dsn := "file:" + path + "?_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)&_txlock=immediate"
+	dsn := "file:" + uriPath(path) + "?_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)&_txlock=immediate"
 	w, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -92,7 +94,13 @@ func Open(path string) (*DB, error) {
 
 // Close closes the index.
 func (db *DB) Close() error {
-	return errors.Join(db.r.Close(), db.readmes.Close(), db.w.Close())
+	var errs []error
+	for _, c := range []*sql.DB{db.r, db.readmes, db.w} {
+		if c != nil {
+			errs = append(errs, c.Close())
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // ErrNewerFormat means the index was written by a newer StarVault.

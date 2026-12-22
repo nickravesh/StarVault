@@ -18,13 +18,14 @@ import (
 	"starvault/core/gitengine"
 	"starvault/core/github"
 	"starvault/core/index"
+	"starvault/core/localapi"
 	"starvault/core/platform"
 	"starvault/core/readme"
 	"starvault/core/vault"
 )
 
 // version is StarVault's version, sent in the User-Agent.
-const version = "0.2.0"
+const version = domain.Version
 
 // Event names the window listens for.
 const (
@@ -48,6 +49,7 @@ type VaultService struct {
 
 	readmes *readme.Server
 	logs    *applog.File // nil if the log couldn't be opened
+	local   *localapi.Server
 }
 
 // newVaultService returns the service with what the window's handler needs
@@ -77,7 +79,7 @@ func (s *VaultService) ServiceStartup(ctx context.Context, _ application.Service
 		GitHub:   gh,
 		NewGit:   func(vaultPath string) (vault.Git, error) { return newGit(dataDir, vaultPath, ov) },
 		NewDisk:  func(vaultPath string) vault.Disk { return newDisk(vaultPath, ov) },
-		Opener:   s.test.opener(systemOpener{}),
+		Opener:   s.test.opener(platform.Apps{}),
 		Notifier: s.test.notifier(&osNotifier{}),
 		Secrets:  newSecrets(),
 		Log:      logger,
@@ -93,6 +95,10 @@ func (s *VaultService) ServiceStartup(ctx context.Context, _ application.Service
 		s.shell.watch(s.svc)
 	}
 	s.svc.LoadToken()
+	// The command line's add and update. Without it the app works as usual.
+	if s.local, err = localapi.Serve(dataDir, s.svc, logger); err != nil {
+		log.Printf("the command line can't reach this app: %v", err)
+	}
 	s.svc.Subscribe(func(e vault.Event) {
 		switch {
 		case e.Change != nil:
@@ -125,6 +131,9 @@ func (s *VaultService) startLog(dir string) *slog.Logger {
 func (s *VaultService) ServiceShutdown() error {
 	if s.svc == nil {
 		return nil
+	}
+	if s.local != nil {
+		s.local.Close()
 	}
 	err := s.svc.Close()
 	if s.logs != nil {
@@ -641,15 +650,3 @@ func (s *VaultService) ReportError(message string) {
 	log.Printf("window error: %s", domain.CleanDetail(message))
 	s.test.windowError(message)
 }
-
-// systemOpener adapts core/platform to the vault's Opener interface.
-type systemOpener struct{}
-
-func (systemOpener) Openers() []platform.Opener { return platform.Openers() }
-func (systemOpener) Open(id, dir string) error  { return platform.Open(id, dir) }
-func (systemOpener) Reveal(path string) error   { return platform.Reveal(path) }
-func (systemOpener) Terminals() []platform.Opener {
-	return platform.Terminals()
-}
-func (systemOpener) Run(c platform.Command, dir string) error { return c.Run(dir) }
-func (systemOpener) Terminal(id, dir string) error            { return platform.OpenTerminal(id, dir) }

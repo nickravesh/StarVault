@@ -41,6 +41,9 @@ const (
 	// CodeIndexCorrupt means this computer's index of the vault is damaged;
 	// Rebuild index makes a new one from the vault folder.
 	CodeIndexCorrupt = "index.corrupt"
+	// CodeIndexOlder means an older StarVault last had the index open, and
+	// only the app brings it up to date.
+	CodeIndexOlder = "index.older"
 	// CodeVaultInUse means StarVault on another computer has the vault open;
 	// this one shows the library read-only until it's free.
 	CodeVaultInUse = "vault.inUse"
@@ -53,6 +56,8 @@ const (
 	CodeMoveFailed   = "vault.moveFailed"
 	CodeNoVault      = "vault.none"
 	CodeRepoNotFound = "repo.notFound"
+	// CodeAmbiguousRepo means several repos have the name somebody gave.
+	CodeAmbiguousRepo = "repo.ambiguous"
 	// CodeInvalidToken means some text isn't a GitHub token that works.
 	CodeInvalidToken = "input.token"
 	// CodeNotARepo means some text doesn't name a GitHub repo.

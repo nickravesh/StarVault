@@ -5,8 +5,11 @@ package main
 import (
 	"context"
 	"encoding/csv"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -42,6 +45,7 @@ func (t *selfTest) breadth() bool {
 		{"show changes in a folder, and add a repo's submodules", t.breadthChanges},
 		{"change the advanced settings, and open repos with a command of one's own", t.breadthSettings},
 		{"see the diagnostics without names and with them, and export Activity", t.breadthSupport},
+		{"read the vault, add a repo and update it from the command line", t.breadthCommand},
 	})
 	if ok {
 		t.note("breadthDone")
@@ -380,6 +384,92 @@ func (t *selfTest) breadthSupport(ctx context.Context) error {
 		return fmt.Errorf("%d rows for %d entries, starting with %q", len(rows), all, rows[0])
 	}
 	return nil
+}
+
+// breadthCommand runs the command line beside the app. CI runs it again
+// after the app has quit.
+func (t *selfTest) breadthCommand(ctx context.Context) error {
+	program := os.Getenv("STARVAULT_SELFTEST_CLI")
+	if program == "" {
+		return errors.New("set STARVAULT_SELFTEST_CLI to the command line's program (go build ./cmd/starvault)")
+	}
+	run := func(want int, into any, args ...string) error {
+		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, program, append(args, "--json")...)
+		var errs strings.Builder
+		cmd.Stderr = &errs
+		out, err := cmd.Output()
+		if cmd.ProcessState == nil {
+			return err
+		}
+		if code := cmd.ProcessState.ExitCode(); code != want {
+			return fmt.Errorf("%v: exit %d, want %d: %s%s", args, code, want, out, errs.String())
+		}
+		if into == nil {
+			return nil
+		}
+		if err := json.Unmarshal(out, into); err != nil {
+			return fmt.Errorf("%v: %w: %s", args, err, out)
+		}
+		return nil
+	}
+	var status struct {
+		Vault   string
+		Running bool
+		Repos   int
+	}
+	if err := run(0, &status, "status"); err != nil {
+		return err
+	}
+	if sum, _ := t.svc.Summary(ctx); !status.Running || status.Vault != t.vaultDir || status.Repos != sum.Counts.Total {
+		return fmt.Errorf("status says %+v", status)
+	}
+	var repos []struct{ Name, Status, Path string }
+	if err := run(0, &repos, "find", "owner:samsown"); err != nil {
+		return err
+	}
+	if len(repos) != breadthOwn {
+		return fmt.Errorf("find found %d repos, want %d", len(repos), breadthOwn)
+	}
+	// Removed first, so adding it brings it back.
+	const name = "loose/quarry"
+	r, err := t.safeRepo(ctx, name)
+	if err != nil {
+		return err
+	}
+	if _, prob := t.svc.Remove(ctx, []int64{r.ID}, true); prob != nil {
+		return prob
+	}
+	if err := run(2, nil, "path", name); err != nil {
+		return err
+	}
+	var added struct{ Added, Restored, Problems []any }
+	if err := run(2, &added, "add", "https://github.com/"+name, "loose/nowhere"); err != nil {
+		return err
+	}
+	if len(added.Restored) != 1 || len(added.Problems) != 1 {
+		return fmt.Errorf("add says %+v", added)
+	}
+	if r, err = t.safeRepo(ctx, name); err != nil {
+		return err
+	}
+	var at struct{ Name, Path string }
+	if err := run(0, &at, "path", "quarry"); err != nil {
+		return err
+	}
+	if at.Name != name || at.Path != r.Path {
+		return fmt.Errorf("path says %+v, want %s", at, r.Path)
+	}
+	if err := t.control("push", name, nil); err != nil {
+		return err
+	}
+	if err := run(0, nil, "update", name); err != nil {
+		return err
+	}
+	return t.untilRepo(ctx, name, "updated from the command line", func(rv vault.RepoView) bool {
+		return rv.UpdatedAt.After(r.UpdatedAt) && !rv.Downloading
+	})
 }
 
 // breadthSelect selects with ⇧, ⌘ and Select All, then removes three repos

@@ -253,3 +253,13 @@ func startIn(dir, name string, args ...string) error {
 	go cmd.Wait() // reap it
 	return nil
 }
+
+// Apps opens folders with the apps on this computer: the vault's Opener.
+type Apps struct{}
+
+func (Apps) Openers() []Opener               { return Openers() }
+func (Apps) Terminals() []Opener             { return Terminals() }
+func (Apps) Open(id, dir string) error       { return Open(id, dir) }
+func (Apps) Run(c Command, dir string) error { return c.Run(dir) }
+func (Apps) Reveal(path string) error        { return Reveal(path) }
+func (Apps) Terminal(id, dir string) error   { return OpenTerminal(id, dir) }

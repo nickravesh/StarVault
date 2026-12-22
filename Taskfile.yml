@@ -37,6 +37,11 @@ tasks:
     cmds:
       - wails3 dev -config ./build/config.yml -port {{.VITE_PORT}}
 
+  cli:
+    summary: Builds the command line
+    cmds:
+      - go build -tags production -trimpath -ldflags="-s -w" -o "{{.BIN_DIR}}/starvault-cli{{exeExt}}" ./cmd/starvault
+
   test:
     summary: Runs the Go tests
     cmds:

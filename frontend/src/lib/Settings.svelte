@@ -64,13 +64,30 @@
     }
   }
 
+  // Where the vault would move, while a warning about that folder waits
+  // for an answer.
+  let doubtful = $state<{ path: string; warning: string } | null>(null);
+
   // moveVault moves the vault to a folder the user chooses; the summary
   // line shows the progress.
   async function moveVault() {
     error = "";
+    doubtful = null;
     try {
       const path = await VS.ChooseFolder("");
       if (!path) return;
+      const { warning } = await VS.CheckFolder(path);
+      if (warning) doubtful = { path, warning };
+      else await moveTo(path);
+    } catch (e) {
+      error = asProblem(e).sentence;
+    }
+  }
+
+  async function moveTo(path: string) {
+    error = "";
+    doubtful = null;
+    try {
       switching = true;
       await VS.MoveVault(path);
       dialog?.close();
@@ -118,6 +135,16 @@
         <Button size="sm" variant="outline" disabled={switching} onclick={useOther}>Use existing vault folder…</Button>
         <Button size="sm" variant="outline" onclick={onrebuild}>Rebuild index…</Button>
       </div>
+      {#if doubtful}
+        {@const to = doubtful}
+        <div role="alert" class="flex flex-col items-start gap-2">
+          <p class="m-0">{to.warning}</p>
+          <div class="flex flex-wrap gap-2">
+            <Button size="sm" variant="outline" onclick={moveVault}>Choose another folder…</Button>
+            <Button size="sm" variant="ghost" onclick={() => moveTo(to.path)}>Move it there anyway</Button>
+          </div>
+        </div>
+      {/if}
       <div>
         <label class="flex items-center gap-2">
           <input type="checkbox" checked={info.spaceLimit > 0} onchange={(e) => setLimit(e.currentTarget.checked)} />

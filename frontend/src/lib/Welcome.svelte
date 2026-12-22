@@ -208,6 +208,8 @@
       </div>
       {#if space?.problem}
         <p class="m-0" role="alert">{space.problem.sentence}</p>
+      {:else if space?.warning}
+        <p class="m-0" role="status">{space.warning}</p>
       {/if}
 
       {#if profile && estimate}

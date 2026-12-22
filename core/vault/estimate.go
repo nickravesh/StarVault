@@ -9,6 +9,7 @@ import (
 
 	"starvault/core/domain"
 	"starvault/core/github"
+	"starvault/core/platform"
 )
 
 // Estimate is the welcome screen's space breakdown, filled in as the star
@@ -137,6 +138,10 @@ type FolderSpace struct {
 	// OfferLimitAbove is the estimate above which the welcome screen
 	// offers a space limit: a share of the free space (spec §3.1).
 	OfferLimitAbove int64 `json:"offerLimitAbove"`
+	// Warning is a sentence about a folder that works but isn't a good
+	// place for a vault: cloud-synced, or on a network drive. It never
+	// stops the user (spec §1, system design §5.2).
+	Warning string `json:"warning,omitempty"`
 	// Problem is set when the folder can't be used, with the reason.
 	Problem *domain.Problem `json:"problem,omitempty"`
 }
@@ -151,6 +156,12 @@ func (s *Service) CheckFolder(path string) FolderSpace {
 		return fs
 	}
 	fs.Path = clean
+	switch k := platform.KindOf(clean); k.Kind {
+	case "cloud":
+		fs.Warning = "This folder is synced by " + k.Name + ". Sync clients can damage git folders; a folder on this computer is safer."
+	case "network":
+		fs.Warning = "This folder is on a network drive. A lost connection can damage git folders; a folder on this computer is safer."
+	}
 	probe := clean
 	for {
 		if _, err := os.Stat(probe); err == nil {

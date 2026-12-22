@@ -18,6 +18,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	"starvault/core/domain"
 )
@@ -235,6 +236,9 @@ func (e *Engine) command(ctx context.Context, dir string, args ...string) *exec.
 	cmd.Env = e.env
 	cmd.Stdin = nil
 	setProcessGroup(cmd)
+	// A child of git's that outlives it and holds its output open must not
+	// keep a cancelled operation waiting.
+	cmd.WaitDelay = 10 * time.Second
 	return cmd
 }
 

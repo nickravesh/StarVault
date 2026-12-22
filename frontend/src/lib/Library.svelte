@@ -16,6 +16,8 @@
   import Sidebar from "./Sidebar.svelte";
   import MenuButton from "./MenuButton.svelte";
   import AddProfile from "./AddProfile.svelte";
+  import AddRepos from "./AddRepos.svelte";
+  import { droppedText, takesDrop } from "./drop";
   import { VS, asProblem, onChange, onProgress } from "./api";
   import { pausedUntil, summaryLine, type Action, type Sample } from "./summary";
   import { clock } from "./clock.svelte";
@@ -26,7 +28,7 @@
   import { SourceKind, Status } from "$bindings/starvault/core/domain/models";
   import type { Problem } from "$bindings/starvault/core/domain/models";
   import { Sort, type Source } from "$bindings/starvault/core/index/models";
-  import type { Progress, RepoView, Summary, VaultInfo } from "$bindings/starvault/core/vault/models";
+  import type { AddResult, Progress, RepoView, Summary, VaultInfo } from "$bindings/starvault/core/vault/models";
   import type { Opener } from "$bindings/starvault/core/platform/models";
 
   type Props = { vault: VaultInfo; firstRun: boolean; onreopen: (v: VaultInfo) => void };
@@ -68,7 +70,9 @@
   };
   let asking = $state<Question | null>(null);
   let settingsOpen = $state(false);
-  let adding = $state<"" | "profile">("");
+  let adding = $state<"" | "profile" | "repos">("");
+  let addText = $state("");
+  let dropping = $state(false);
   const progress = new SvelteMap<number, Progress>();
 
   let list = $state<RepoList | null>(null);
@@ -259,7 +263,7 @@
       }
       asking = {
         sentence:
-          `Stop following @${p.login}? Keep ${p.kept === 1 ? "the repo" : `the ${count(p.kept)} repos`} (${bytes(p.keptBytes)}) only they starred in your vault, or remove ${p.kept === 1 ? "it" : "them"}?` +
+          `Stop following @${p.login}? Keep the ${p.kept === 1 ? "repo" : `${count(p.kept)} repos`} (${bytes(p.keptBytes)}) that ${p.kept === 1 ? "comes" : "come"} only from this profile, or remove ${p.kept === 1 ? "it" : "them"}?` +
           waiting,
         confirm: p.kept === 1 ? "Keep it" : "Keep them",
         destructive: false,
@@ -339,6 +343,12 @@
       case "addProfile":
         if (!settingsOpen && !asking && !adding) adding = "profile";
         return;
+      case "addRepos":
+        if (!settingsOpen && !asking && !adding) {
+          addText = "";
+          adding = "repos";
+        }
+        return;
       case "verifyVault":
         act(() => VS.VerifyVault());
         return;
@@ -384,6 +394,39 @@
     tick().then(() => list?.focus());
   }
 
+  // Links dropped anywhere on the window open Add repos, filled in.
+  let mayDrop = $derived(!settingsOpen && !asking && adding !== "profile" && !summary?.mode);
+
+  function ondragover(e: DragEvent) {
+    if (!mayDrop || !takesDrop(e.dataTransfer)) return;
+    if (adding === "repos" && (e.target as Element | null)?.closest("textarea")) return; // the field takes it
+    e.preventDefault();
+    e.dataTransfer!.dropEffect = "copy";
+    dropping = true;
+  }
+
+  function ondrop(e: DragEvent) {
+    dropping = false;
+    if (!mayDrop || (adding === "repos" && (e.target as Element | null)?.closest("textarea"))) return;
+    const text = droppedText(e.dataTransfer);
+    if (!text) return;
+    e.preventDefault();
+    addText = adding === "repos" && addText.trim() ? `${addText.trimEnd()}\n${text}` : text;
+    adding = "repos";
+  }
+
+  function added(res: AddResult) {
+    const ids = [...res.added, ...res.restored];
+    if (ids.length === 0) return;
+    setFilter("from:added");
+    find = "";
+    select(ids[0]);
+    say(
+      `Added ${plural(ids.length, "repo", "repos")} to your vault.` +
+        (res.problems.length ? ` ${plural(res.problems.length, "couldn't be added", "couldn't be added")}.` : ""),
+    );
+  }
+
   function onkeydown(e: KeyboardEvent) {
     const target = e.target as HTMLElement | null;
     const inFind = target === findInput;
@@ -412,8 +455,10 @@
             : "updateSelected"
           : k === "y"
             ? "activity"
-            : k === "n" && e.shiftKey
-              ? "addProfile"
+            : k === "n"
+              ? e.shiftKey
+                ? "addProfile"
+                : "addRepos"
               : k === ","
               ? "settings"
               : e.key === "Backspace" && !inFind && !inOtherField
@@ -483,11 +528,21 @@
     if (total > 0 || !summary) return "";
     if (find.trim() || filter) return `No repos match “${query}”.`;
     if (listing) return "Finding your stars…";
-    return profiles.length === 1 ? `@${profiles[0].login} hasn't starred anything yet.` : "No repos yet.";
+    return profiles.length === 1
+      ? `@${profiles[0].login} hasn't starred anything yet. Star a repo on GitHub and it will appear here within the hour.`
+      : "No repos yet.";
   });
 </script>
 
-<svelte:window {onkeydown} />
+<svelte:window
+  {onkeydown}
+  {ondragover}
+  {ondrop}
+  ondragleave={(e) => {
+    if (!e.relatedTarget) dropping = false;
+  }}
+  ondragend={() => (dropping = false)}
+/>
 
 <div class="grid h-full grid-rows-[auto_auto_minmax(0,1fr)] auto-rows-auto">
   <header class="flex items-center gap-3 border-b px-3 py-2">
@@ -509,7 +564,10 @@
     <div class="flex w-[188px] justify-end">
       <MenuButton
         class="hover:bg-accent rounded-md border px-2.5 py-1 disabled:opacity-50"
-        items={[{ label: "GitHub profile…", keys: `${keys.shift}${keys.mod}N`, run: () => command("addProfile") }]}
+        items={[
+          { label: "GitHub profile…", keys: `${keys.shift}${keys.mod}N`, run: () => command("addProfile") },
+          { label: "Repos…", keys: `${keys.mod}N`, run: () => command("addRepos") },
+        ]}
         >Add <span aria-hidden="true">▾</span></MenuButton
       >
     </div>
@@ -520,8 +578,8 @@
       <div class="bg-banner flex items-center gap-3 border-b px-4 py-2">
         <p class="m-0 flex-1">
           {plural(counts.currentOnly, "large repo is", "large repos are")} kept as current version only (today's files, without
-          past commits), to save about {bytes(counts.currentOnlySavedBytes)}. They're kept if deleted from GitHub, but not if
-          their history is rewritten.
+          past commits), to save about {bytes(counts.currentOnlySavedBytes)}. {counts.currentOnly === 1 ? "It's" : "They're"} kept if deleted
+          from GitHub, but not if {counts.currentOnly === 1 ? "its" : "their"} history is rewritten.
         </p>
         <Button size="sm" variant="ghost" onclick={() => setFilter("is:current-only")}>See which</Button>
         <Button
@@ -578,7 +636,12 @@
         }}
       />
       {#if emptyText}
-        <div class="text-muted-foreground pointer-events-none absolute inset-x-0 top-16 px-8 text-center">{emptyText}</div>
+        <div class="text-muted-foreground pointer-events-none absolute inset-x-0 top-16 px-8 text-center">
+          <p class="m-0">{emptyText}</p>
+          {#if !find.trim() && !filter && !listing}
+            <button type="button" class="text-link pointer-events-auto mt-2 hover:underline" onclick={() => command("addRepos")}>Add repos…</button>
+          {/if}
+        </div>
       {/if}
     </section>
 
@@ -693,6 +756,19 @@
     }}
     onclose={() => (adding = "")}
   />
+{/if}
+{#if adding === "repos"}
+  <AddRepos
+    bind:text={addText}
+    free={Math.max(0, (summary?.disk.free ?? 0) - (summary?.disk.margin ?? 0))}
+    onadded={added}
+    onclose={() => (adding = "")}
+  />
+{/if}
+{#if dropping && adding !== "repos"}
+  <div class="border-link bg-background/80 pointer-events-none fixed inset-2 z-50 grid place-items-center rounded-xl border-2 border-dashed" aria-hidden="true">
+    <p class="m-0 text-[15px] font-medium">Drop to add it to your vault</p>
+  </div>
 {/if}
 {#if asking}
   {@const a = asking}

@@ -9,6 +9,9 @@
  * word. Text colours meet WCAG AA on every background they're used on.
  */
 :root {
+  /* Radio buttons, checkboxes and scroll bars follow the appearance too. */
+  color-scheme: light dark;
+  accent-color: var(--primary);
   --radius: 0.5rem;
   --background: #ffffff;
   --foreground: #1d1d1f;

@@ -26,6 +26,8 @@ func (t *selfTest) breadth() bool {
 	ok := t.scenario("Breadth", []step{
 		{"add a second profile, with what's already in the vault said first", t.breadthFollow},
 		{"stop following and keep the repos; Undo follows again", t.breadthStop},
+		{"add two repos by address, with one that doesn't exist said", t.breadthAdd},
+		{"drop a link on the window, and add it", t.breadthDrop},
 	})
 	if ok {
 		t.note("breadthDone")
@@ -69,6 +71,51 @@ func (t *selfTest) breadthFollow(ctx context.Context) error {
 	return t.until("Sam's own repos are Safe", func() bool {
 		return len(t.found(ctx, "owner:samsown is:safe")) == breadthOwn && len(t.found(ctx, "from:@"+breadthLogin)) > breadthOwn
 	})
+}
+
+// breadthSheet finds the Add repos sheet.
+const breadthSheet = `
+  const sheet = await until("the sheet", () => document.querySelector('dialog[open][aria-labelledby="add-repos-h"]'));
+  const area = sheet.querySelector("textarea");
+`
+
+func (t *selfTest) breadthAdd(ctx context.Context) error {
+	if err := t.page(`
+	  (await button("Add", /^Add/)).click();
+	  (await until("the menu's Repos…", () => [...document.querySelectorAll("[role=menuitem]")].find((m) => /^Repos…/.test(m.innerText.trim())))).click();
+	` + breadthSheet + `
+	  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(area, "https://github.com/loose/lantern/tree/main\ngit clone git@github.com:loose/harbor.git\nloose/nowhere");
+	  area.dispatchEvent(new Event("input", { bubbles: true }));
+	  await until("the repo that doesn't exist", () => /no public repo called loose\/nowhere/.test(sheet.innerText));
+	  [...sheet.querySelectorAll("label")].find((l) => /^Current version only/.test(l.innerText.trim())).querySelector("input").click();
+	  (await button("Add 2 repos", /^Add 2 repos$/, sheet)).click();
+	  await says("the notice", /Added 2 repos to your vault\. 1 couldn't be added/);
+	  await until("Added by you in the sidebar", () => [...document.querySelectorAll("nav button")].some((b) => /Added by you/.test(b.innerText)));
+	`); err != nil {
+		return err
+	}
+	return t.until("the two are Safe, as current version only", func() bool {
+		return len(t.found(ctx, "from:added is:safe is:current-only")) == 2
+	})
+}
+
+func (t *selfTest) breadthDrop(ctx context.Context) error {
+	if err := t.page(`
+	  const data = new DataTransfer();
+	  data.setData("text/uri-list", "https://github.com/loose/quarry#readme");
+	  for (const type of ["dragover", "drop"]) {
+	    const e = new DragEvent(type, { dataTransfer: data, bubbles: true, cancelable: true });
+	    list().dispatchEvent(e);
+	    if (!e.defaultPrevented) throw new Error(type + " would open the link in the window");
+	  }
+	` + breadthSheet + `
+	  if (!area.value.includes("loose/quarry")) throw new Error("the sheet has " + area.value);
+	  (await button("Add repo", /^Add repo$/, sheet)).click();
+	  await says("the notice", /Added 1 repo to your vault/);
+	`); err != nil {
+		return err
+	}
+	return t.until("it's Safe with full history", func() bool { return len(t.found(ctx, "from:added is:safe")) == 3 })
 }
 
 func (t *selfTest) breadthStop(ctx context.Context) error {

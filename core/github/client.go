@@ -240,6 +240,10 @@ type RepoLookup struct {
 	Repo  domain.UpstreamRepo // set when present
 	// Reason is GitHub's block reason (for example "dmca"), when blocked.
 	Reason string
+	// ETag names this answer; asked again with it, an unchanged repo comes
+	// back present and NotModified, without Repo.
+	ETag        string
+	NotModified bool
 }
 
 // Repository looks a repo up by its numeric id, which survives renames and
@@ -247,8 +251,31 @@ type RepoLookup struct {
 // without a block, network errors) come back as a problem: the caller tries
 // again later and never treats them as gone (system design §3.2).
 func (c *Client) Repository(ctx context.Context, id int64) (RepoLookup, *domain.Problem) {
-	path := "/repositories/" + strconv.FormatInt(id, 10)
-	resp, prob := c.do(ctx, path, "", "")
+	return c.RepositoryIf(ctx, id, "")
+}
+
+// RepositoryIf is Repository, answered cheaply if nothing changed since the
+// answer with this ETag.
+func (c *Client) RepositoryIf(ctx context.Context, id int64, etag string) (RepoLookup, *domain.Problem) {
+	look, prob := c.lookup(ctx, "/repositories/"+strconv.FormatInt(id, 10), etag)
+	if prob == nil && look.State == RepoPresent && !look.NotModified && look.Repo.ID != id {
+		return RepoLookup{}, domain.NewProblem(domain.CodeGitHubFailed, domain.ScopeRepo, "GitHub sent a reply StarVault couldn't read.", fmt.Sprintf("asked for %d, got %d", id, look.Repo.ID))
+	}
+	return look, prob
+}
+
+// RepositoryNamed looks a repo up by "owner/repo". GitHub redirects a
+// renamed repo's old name, so the answer may have another name.
+func (c *Client) RepositoryNamed(ctx context.Context, fullName string) (RepoLookup, *domain.Problem) {
+	if !ValidFullName(fullName) {
+		return RepoLookup{}, domain.NewProblem(domain.CodeRepoNotFound, domain.ScopeInput, "That doesn't look like a GitHub repo.", "input: "+fullName)
+	}
+	owner, name, _ := strings.Cut(fullName, "/")
+	return c.lookup(ctx, "/repos/"+url.PathEscape(owner)+"/"+url.PathEscape(name), "")
+}
+
+func (c *Client) lookup(ctx context.Context, path, etag string) (RepoLookup, *domain.Problem) {
+	resp, prob := c.do(ctx, path, "", etag)
 	if prob != nil {
 		return RepoLookup{}, prob
 	}
@@ -256,10 +283,12 @@ func (c *Client) Repository(ctx context.Context, id int64) (RepoLookup, *domain.
 	switch resp.StatusCode {
 	case http.StatusOK:
 		var a apiRepo
-		if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&a); err != nil || a.ID != id || !ValidFullName(a.FullName) {
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&a); err != nil || a.ID == 0 || !ValidFullName(a.FullName) {
 			return RepoLookup{}, domain.NewProblem(domain.CodeGitHubFailed, domain.ScopeRepo, "GitHub sent a reply StarVault couldn't read.", fmt.Sprintf("decode %s: %v", path, err))
 		}
-		return RepoLookup{State: RepoPresent, Repo: a.toDomain()}, nil
+		return RepoLookup{State: RepoPresent, Repo: a.toDomain(), ETag: resp.Header.Get("ETag")}, nil
+	case http.StatusNotModified:
+		return RepoLookup{State: RepoPresent, NotModified: true, ETag: etag}, nil
 	case http.StatusNotFound:
 		return RepoLookup{State: RepoGone}, nil
 	case http.StatusUnavailableForLegalReasons, http.StatusForbidden:

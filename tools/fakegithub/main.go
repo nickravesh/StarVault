@@ -112,6 +112,15 @@ func main() {
 		}
 	}
 	gh.AddUser(sam)
+	// Repos nobody starred, for adding by hand.
+	for i, name := range []string{"loose/lantern", "loose/harbor", "loose/quarry"} {
+		if err := fx.Add(testsupport.FixtureSpec{FullName: name, Commits: 2,
+			Files: map[string]string{"README.md": "# " + name + "\n\nNobody starred this one.\n"}}); err != nil {
+			log.Fatalf("fixture %s: %v", name, err)
+		}
+		gh.AddRepo(&testsupport.FakeRepo{ID: int64(6000 + i), FullName: name, SizeKB: int64(40 + i), DefaultBranch: "main",
+			Description: "A repo nobody starred", Language: "Go", PushedAt: now.Add(-time.Duration(i) * time.Hour)})
+	}
 	world := testsupport.NewWorld(gh, fx, *login)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -122,7 +131,7 @@ func main() {
 
 	fmt.Printf("STARVAULT_GITHUB_API=%s\nSTARVAULT_GIT_BASE=%s\n", gh.URL(), fx.BaseURL())
 	fmt.Printf("STARVAULT_FAKE_CONTROL=http://%s\n", ln.Addr())
-	fmt.Printf("Fake users: %s (%d stars) and sam-ops (%d). Ctrl-C to stop.\n", *login, *n, len(sam.Starred))
+	fmt.Printf("Fake users: %s (%d stars) and sam-ops (%d).\nRepos nobody starred: loose/lantern, loose/harbor, loose/quarry. Ctrl-C to stop.\n", *login, *n, len(sam.Starred))
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()

@@ -21,6 +21,8 @@ type Probe struct {
 	SuspectSince  time.Time       `json:"suspectSince"`
 	Folder        string          `json:"folder"`
 	DefaultBranch string          `json:"defaultBranch"`
+	// ETag is the last answer's, for a routine lookup (reason "routine").
+	ETag string `json:"etag"`
 }
 
 // DueProbes returns up to limit probes that are due.
@@ -44,6 +46,56 @@ func (db *DB) DueProbes(ctx context.Context, limit int, now time.Time) ([]Probe,
 		out = append(out, p)
 	}
 	return out, rows.Err()
+}
+
+// ProbeRoutine is the reason of a lookup that isn't about a suspicion.
+const ProbeRoutine = "routine"
+
+// DueLookups returns up to limit repos that no followed star list shows
+// (added by hand, no longer starred, or from a profile no longer followed)
+// and that weren't looked up since the given time. A star list says when
+// its repos are pushed to, renamed or archived; for these, only a lookup
+// does.
+func (db *DB) DueLookups(ctx context.Context, limit int, since time.Time) ([]Probe, error) {
+	rows, err := db.r.QueryContext(ctx, `
+		SELECT r.id, r.github_id, r.full_name, r.upstream, COALESCE(r.folder, ''), r.default_branch, r.lookup_etag
+		FROM repos r WHERE r.removed_at IS NULL AND r.upstream IN ('present', 'unknown') AND r.gone_check_at IS NULL
+			AND (r.looked_up_at IS NULL OR r.looked_up_at <= ?)
+			AND NOT EXISTS (SELECT 1 FROM memberships m JOIN sources s ON s.id = m.source_id
+				WHERE m.repo_id = r.id AND m.left_at IS NULL AND s.removed_at IS NULL AND s.kind = 'stars')
+		ORDER BY r.looked_up_at NULLS FIRST, r.id LIMIT ?`, ts(since), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Probe
+	for rows.Next() {
+		p := Probe{Reason: ProbeRoutine}
+		if err := rows.Scan(&p.RepoID, &p.GitHubID, &p.FullName, &p.Upstream, &p.Folder, &p.DefaultBranch, &p.ETag); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// LookedUp records a routine lookup's answer: the facts, if GitHub sent any
+// (u is nil when nothing changed), and its ETag.
+func (db *DB) LookedUp(ctx context.Context, repoID int64, u *domain.UpstreamRepo, etag string, now time.Time) (*Rename, int64, error) {
+	var renamed *Rename
+	rev, err := db.write(ctx, func(tx *sql.Tx) (bool, error) {
+		changed := false
+		if u != nil {
+			up, err := upsertRepo(ctx, tx, *u, now)
+			if err != nil {
+				return false, err
+			}
+			changed, renamed = up.changed, up.renamed
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE repos SET looked_up_at = ?, lookup_etag = ? WHERE id = ?`, ts(now), etag, repoID)
+		return changed, err
+	})
+	return renamed, rev, err
 }
 
 // ScheduleProbe asks for a probe of a repo at the given time, unless one is

@@ -193,6 +193,19 @@ func (s *VaultService) AddSource(ctx context.Context, login string) (index.Sourc
 	return src, fail(prob)
 }
 
+// LookupRepos finds the repos named in the Add dialog's text.
+func (s *VaultService) LookupRepos(ctx context.Context, text string) ([]vault.RepoCandidate, error) {
+	cs, prob := s.svc.LookupRepos(ctx, text)
+	return cs, fail(prob)
+}
+
+// AddRepos adds the repos named in text (Add → Repos…). history is "" for
+// what the history policy says.
+func (s *VaultService) AddRepos(ctx context.Context, text string, history domain.History) (vault.AddResult, error) {
+	res, prob := s.svc.AddRepos(ctx, text, history)
+	return res, fail(prob)
+}
+
 // PreviewStop says what stopping a profile would concern.
 func (s *VaultService) PreviewStop(ctx context.Context, sourceID int64) (vault.StopPreview, error) {
 	p, prob := s.svc.PreviewStop(ctx, sourceID)

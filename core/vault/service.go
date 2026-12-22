@@ -24,7 +24,8 @@ import (
 type GitHub interface {
 	LookupProfile(ctx context.Context, login string) (domain.Profile, *domain.Problem)
 	Stars(ctx context.Context, login string, page int, etag string) (github.StarPage, *domain.Problem)
-	Repository(ctx context.Context, id int64) (github.RepoLookup, *domain.Problem)
+	RepositoryIf(ctx context.Context, id int64, etag string) (github.RepoLookup, *domain.Problem)
+	RepositoryNamed(ctx context.Context, fullName string) (github.RepoLookup, *domain.Problem)
 	RateLimit() github.RateLimit
 }
 
@@ -134,6 +135,7 @@ type Service struct {
 	v      *openVault // nil until a vault is created or opened
 	subs   []func(Event)
 	ests   map[string]*estimate
+	looked map[string]lookedUp // by lower-case full name
 	closed bool
 
 	events  chan Event
@@ -192,7 +194,7 @@ func New(cfg Config) *Service {
 	if cfg.NewDisk == nil {
 		cfg.NewDisk = func(p string) Disk { return diskguard.New(p) }
 	}
-	s := &Service{cfg: cfg, ests: map[string]*estimate{}, events: make(chan Event, 256), done: make(chan struct{}),
+	s := &Service{cfg: cfg, ests: map[string]*estimate{}, looked: map[string]lookedUp{}, events: make(chan Event, 256), done: make(chan struct{}),
 		notices: make(chan notice, 64), instance: newInstance()}
 	go s.dispatch()
 	go s.notifier()

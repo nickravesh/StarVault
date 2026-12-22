@@ -34,6 +34,9 @@ type FakeRepo struct {
 	// this reason (for example "dmca"). Disabled answers 403 with a block.
 	Block    string
 	Disabled bool
+
+	// formerly are its earlier names, which GitHub redirects.
+	formerly []string
 }
 
 // listed reports whether GitHub still shows the repo in star lists.
@@ -151,7 +154,11 @@ func (f *FakeGitHub) Unstar(login string, id int64) {
 
 // Rename gives a repo a new full name; its id stays (G7).
 func (f *FakeGitHub) Rename(id int64, fullName string) {
-	f.Change(func() { f.repos[id].FullName = fullName })
+	f.Change(func() {
+		r := f.repos[id]
+		r.formerly = append(r.formerly, r.FullName)
+		r.FullName = fullName
+	})
 }
 
 // Touch records a push: pushed_at moves (G9).
@@ -239,6 +246,10 @@ func (f *FakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		f.serveRepository(w, r, parts[1])
 		return
 	}
+	if len(parts) == 3 && parts[0] == "repos" {
+		f.serveNamed(w, r, parts[1]+"/"+parts[2])
+		return
+	}
 	if len(parts) < 2 || parts[0] != "users" {
 		http.NotFound(w, r)
 		return
@@ -288,6 +299,24 @@ func (f *FakeGitHub) serveRepository(w http.ResponseWriter, r *http.Request, idT
 	default:
 		writeJSON(w, r, repoJSON(repo))
 	}
+}
+
+// serveNamed answers GET /repos/{owner}/{repo}: like the lookup by id, with
+// a redirect to that for a name the repo no longer has.
+func (f *FakeGitHub) serveNamed(w http.ResponseWriter, r *http.Request, name string) {
+	for id, repo := range f.repos {
+		if strings.EqualFold(repo.FullName, name) {
+			f.serveRepository(w, r, strconv.FormatInt(id, 10))
+			return
+		}
+	}
+	for id, repo := range f.repos {
+		if slices.ContainsFunc(repo.formerly, func(old string) bool { return strings.EqualFold(old, name) }) {
+			http.Redirect(w, r, fmt.Sprintf("%s/repositories/%d", f.server.URL, id), http.StatusMovedPermanently)
+			return
+		}
+	}
+	http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
 }
 
 func (f *FakeGitHub) serveStarred(w http.ResponseWriter, r *http.Request, u *FakeUser) {

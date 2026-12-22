@@ -27,6 +27,10 @@ func (v *openVault) startProbes(now time.Time) {
 	if err != nil {
 		return
 	}
+	if len(due) < free && v.mayLookUp(now) {
+		more, _ := v.db.DueLookups(v.ctx, free+maxProbes, now.Add(-v.lookUpEvery()))
+		due = append(due, more...)
+	}
 	for _, p := range due {
 		v.mu.Lock()
 		_, busy := v.active[p.RepoID]
@@ -48,11 +52,30 @@ func (v *openVault) startProbes(now time.Time) {
 	}
 }
 
+// bigBudget is the hourly API budget above which a token is in use: GitHub
+// gives 60 requests without one and 5,000 with.
+const bigBudget = 1000
+
+// lookUpEvery is how often a repo without a star list is looked up: hourly
+// with a token, as star lists are, and daily without.
+func (v *openVault) lookUpEvery() time.Duration {
+	if rl := v.s.cfg.GitHub.RateLimit(); rl.Known && rl.Limit >= bigBudget {
+		return v.s.cfg.ListEvery
+	}
+	return v.s.cfg.CheckEvery
+}
+
+// mayLookUp leaves most of a small hourly budget to the star lists.
+func (v *openVault) mayLookUp(now time.Time) bool {
+	rl := v.s.cfg.GitHub.RateLimit()
+	return !rl.Known || !now.Before(rl.Reset) || rl.Remaining > rl.Limit/3
+}
+
 // probe looks one repo up by id and records what GitHub said. Answers that
 // say nothing change nothing: the repo is never called gone on a guess.
 func (v *openVault) probe(p index.Probe) {
 	ctx := v.ctx
-	look, prob := v.s.cfg.GitHub.Repository(ctx, p.GitHubID)
+	look, prob := v.s.cfg.GitHub.RepositoryIf(ctx, p.GitHubID, p.ETag)
 	now := v.s.cfg.Now()
 	if prob != nil {
 		if ctx.Err() != nil {
@@ -69,11 +92,30 @@ func (v *openVault) probe(p index.Probe) {
 			v.mu.Unlock()
 			retry = now.Add(v.s.cfg.Recheck)
 		}
-		_ = v.db.ProbeUnknown(ctx, p.RepoID, retry)
+		if p.Reason != index.ProbeRoutine {
+			_ = v.db.ProbeUnknown(ctx, p.RepoID, retry)
+		}
 		return
 	}
 	switch look.State {
 	case github.RepoPresent:
+		if p.Reason == index.ProbeRoutine {
+			var u *domain.UpstreamRepo
+			if !look.NotModified {
+				u = &look.Repo
+			}
+			renamed, rev, err := v.db.LookedUp(ctx, p.RepoID, u, look.ETag, now)
+			if err != nil {
+				return
+			}
+			if u != nil {
+				v.s.changed(rev, p.RepoID)
+			}
+			if renamed != nil {
+				v.activity("renamed", p.RepoID, 0, map[string]any{"from": renamed.From, "to": renamed.To})
+			}
+			return
+		}
 		out, rev, err := v.db.ProbePresent(ctx, p.RepoID, look.Repo, now)
 		if err != nil {
 			return

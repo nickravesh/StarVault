@@ -51,7 +51,7 @@
     {@render item("from:added", "Added by you", addedCount, "+")}
   {/if}
   {#if profiles.length}
-    <h3 class="mt-4">Stars from</h3>
+    <h3 class="more">Stars from</h3>
     {#each profiles as src (src.id)}
       {@const p = problems[src.id]}
       <div class="profile" title={p?.sentence}>
@@ -83,6 +83,9 @@
   }
   h3:first-child {
     margin-top: 4px;
+  }
+  h3.more {
+    margin-top: 16px;
   }
   .side {
     display: flex;

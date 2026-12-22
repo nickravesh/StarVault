@@ -89,6 +89,40 @@ func (db *DB) EnsureAddedSource(ctx context.Context, now time.Time) (Source, err
 	return s, err
 }
 
+// AddRepo records a repo the user added by hand. history is what they chose
+// for it, or "" for what the history policy gives it; a choice is also the
+// OK a large repo waits for. A repo whose files were deleted permanently
+// starts again as if it were new. It returns the repo's id.
+func (db *DB) AddRepo(ctx context.Context, sourceID int64, u domain.UpstreamRepo, history domain.History, now time.Time) (int64, int64, error) {
+	var id int64
+	rev, err := db.write(ctx, func(tx *sql.Tx) (bool, error) {
+		up, err := upsertRepo(ctx, tx, u, now)
+		if err != nil {
+			return false, err
+		}
+		id = up.id
+		if _, _, err := join(ctx, tx, sourceID, id, now); err != nil {
+			return false, err
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE repos SET removed_at = NULL, removed_reason = '', purged_at = NULL
+			WHERE id = ? AND purged_at IS NOT NULL`, id)
+		if err != nil {
+			return false, err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			if err := forgetCopy(ctx, tx, id); err != nil {
+				return false, err
+			}
+		}
+		if history != "" {
+			_, err = tx.ExecContext(ctx, `UPDATE repos SET history = :h, allowed = CASE WHEN hold = '' THEN '' ELSE :h END, next_attempt_at = NULL
+				WHERE id = :id AND last_updated_at IS NULL`, sql.Named("h", string(history)), sql.Named("id", id))
+		}
+		return true, err
+	})
+	return id, rev, err
+}
+
 // StopSource stops following a source. Its memberships stay as they were,
 // so its repos can say where they came from ("No longer followed") and
 // following it again picks them up.
@@ -180,6 +214,23 @@ func (db *DB) Known(ctx context.Context, githubIDs []int64) (map[int64]bool, err
 		out[id] = inLibrary
 	}
 	return out, rows.Err()
+}
+
+// Where a repo is.
+const (
+	PlaceNone    = "" // not known, or removed with its files deleted
+	PlaceLibrary = "library"
+	PlaceRemoved = "removed" // in the Removed area
+)
+
+// Place says where a GitHub repo is, and its id if it's in either place.
+func (db *DB) Place(ctx context.Context, githubID int64) (id int64, place string, err error) {
+	err = db.r.QueryRowContext(ctx, `SELECT id, CASE WHEN removed_at IS NULL THEN 'library' WHEN purged_at IS NULL THEN 'removed' ELSE '' END
+		FROM repos WHERE github_id = ?`, githubID).Scan(&id, &place)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, PlaceNone, nil
+	}
+	return id, place, err
 }
 
 // DiskBytesOf is what these repos' copies use.

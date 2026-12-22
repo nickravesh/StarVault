@@ -50,8 +50,10 @@ const (
 	CodeMoveFailed   = "vault.moveFailed"
 	CodeNoVault      = "vault.none"
 	CodeRepoNotFound = "repo.notFound"
-	CodeOpenFailed   = "open.failed"
-	CodeInternal     = "internal"
+	// CodeNotARepo means some text doesn't name a GitHub repo.
+	CodeNotARepo   = "input.repo"
+	CodeOpenFailed = "open.failed"
+	CodeInternal   = "internal"
 )
 
 // Scope says what a problem is about.

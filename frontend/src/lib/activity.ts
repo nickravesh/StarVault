@@ -45,6 +45,8 @@ export function line(e: ActivityEntry): Line {
       return l(`Found all the stars${from}`, "", undefined);
     case "sourceAdded":
       return l(`Started keeping the stars${from}`, "", undefined);
+    case "added":
+      return num(d.count) > 1 ? l(`You added ${plural(num(d.count), "repo", "repos")}`, "", undefined) : l("You added");
     case "sourceStopped":
       return l(`Stopped following ${e.sourceLogin ? `@${e.sourceLogin}` : "a profile"}${d.kept ? ". The repos are kept." : ""}`, "", undefined);
     case "newStars":

@@ -149,6 +149,6 @@ Run on 2026-12-21 on macOS 27.2 (Apple silicon), and on 2026-12-22 in CI on Wind
 - **Repacking** (K9): a geometric repack keeps every object, unreachable ones included, and a soak with frequent repacks and checks lost no refs.
 - **The folder warning** (P5) recognises iCloud Drive, `~/Library/CloudStorage`, OneDrive, Dropbox and Google Drive by path, and network drives by filesystem. **One rule is a guess:** when macOS syncs Desktop and Documents, iCloud Drive is expected to hold an entry for each, and that's how the warning recognises them. It hasn't been checked on a Mac with that setting on. If it's wrong, those two folders get no warning.
 - **Windows and read-only files.** git makes its packs and objects read-only. Windows won't rename over such a file, and won't recycle a folder that holds one (`0x78`). CI caught both, in repair and in the Recycle Bin. Clearing the mark first fixed them.
-- **The system Trash** is tested only in CI (`STARVAULT_TEST_TRASH=1`), so nobody's own Trash is filled. It passes on Windows and Ubuntu. **On macOS it hasn't run yet.**
+- **The system Trash** is tested only in CI (`STARVAULT_TEST_TRASH=1`), so nobody's own Trash is filled. It passes on Windows and Ubuntu in CI, and passed on macOS 27.2 on 2026-12-22, run once by hand with the owner's OK.
 
 **Not checked:** a real external drive being unplugged, two real computers sharing a vault, and vaults on exFAT, SMB or synced folders. These are E6, in phase 5.

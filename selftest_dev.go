@@ -354,7 +354,7 @@ func (t *selfTest) finish(failure string) {
 	var b strings.Builder
 	title := "First minute"
 	if t.controlURL != "" {
-		title = "First minute, the living vault, and big and safe"
+		title = "First minute, living vault, big and safe, and breadth"
 	}
 	fmt.Fprintf(&b, "%s on %s/%s, as the user %s\n", title, runtime.GOOS, runtime.GOARCH, t.login)
 	for _, c := range checks {

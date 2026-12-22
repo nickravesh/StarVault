@@ -35,14 +35,37 @@ try {
 
   // 1b. A README frame the app's own handler serves, whose links point back
   //     at that handler (readme.go counts what it's asked for).
-  let readmeStayed = "";
-  window.addEventListener("message", (e) => { if (e.data?.readmeStayed) readmeStayed = e.data.readmeStayed; });
+  //     A slow computer takes a while over it, so this waits for the
+  //     request, and clicks a second time only to tell lost from slow.
+  let at = "";
+  const blocked = [];
+  window.addEventListener("message", (e) => {
+    if (e.data?.readmeAt) at = e.data.readmeAt;
+    if (e.data?.readmeBlocked) blocked.push(e.data.readmeBlocked);
+  });
+  const until = async (ms, done) => {
+    for (const t0 = Date.now(); Date.now() - t0 < ms; await sleep(100)) if (await done()) return true;
+    return false;
+  };
   const linked = document.createElement("iframe");
   linked.setAttribute("sandbox", "allow-scripts");
   linked.src = "/readme/page";
   document.getElementById("side").append(linked);
-  for (let i = 0; i < 50 && !readmeStayed; i++) await sleep(100);
-  show({ readmeStayed });
+  const click = (id) => linked.contentWindow.postMessage({ click: id }, "*");
+  const arrived = async () => (await (await fetch("/readme/arrived")).text()) !== "0";
+  await until(10000, () => at);
+  const clicked = Date.now();
+  let readmeClicks = 0, readmeLinkMs = "never";
+  for (const wait of [10000, 5000]) {
+    readmeClicks++;
+    click("stay");
+    if (await until(wait, arrived)) { readmeLinkMs = Date.now() - clicked; break; }
+  }
+  click("top");
+  await sleep(700);
+  at = ""; // where it says it is from now on
+  await until(5000, () => at);
+  show({ readmeStayed: at, readmeClicks, readmeLinkMs, readmeBlocked: blocked });
 
   // 2. The drop handler. A synthetic drop proves the page's side; a real
   //    drag from a browser is a manual check.

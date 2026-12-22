@@ -14,7 +14,7 @@ import (
 var assets embed.FS
 
 func main() {
-	vs := &VaultService{}
+	vs := newVaultService()
 	var win *application.WebviewWindow
 	app := application.New(application.Options{
 		Name:        "StarVault",
@@ -24,7 +24,7 @@ func main() {
 		// debug level. One of them is the GitHub token, so never go there.
 		LogLevel: slog.LevelInfo,
 		Assets: application.AssetOptions{
-			Handler: application.AssetFileServerFS(assets),
+			Handler: vs.readmes.Handler(application.AssetFileServerFS(assets)),
 		},
 		// Closing the window hides it: StarVault keeps working from the
 		// tray (shell.go), and quits only from the tray or as the user chose.

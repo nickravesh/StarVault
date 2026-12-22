@@ -86,6 +86,7 @@ func (sh *shell) appMenu() *application.Menu {
 	view := m.AddSubmenu("View")
 	view.Add("Activity").SetAccelerator("CmdOrCtrl+y").OnClick(command("activity"))
 	view.Add("Removed").OnClick(command("removed"))
+	view.Add("README Preview").OnClick(command("readme"))
 	view.AddSeparator()
 	view.AddRole(application.ToggleFullscreen)
 

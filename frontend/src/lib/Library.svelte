@@ -10,6 +10,7 @@
   import RepoList, { type Pick } from "./RepoList.svelte";
   import RepoDetail from "./RepoDetail.svelte";
   import BulkDetail from "./BulkDetail.svelte";
+  import Readme from "./Readme.svelte";
   import { loadColumns, saveColumns } from "./columns";
   import ActivityView from "./Activity.svelte";
   import RemovedView from "./Removed.svelte";
@@ -55,6 +56,9 @@
   let selection = $state<Selection | null>(null);
   let busy = $state("");
   let columns = $state(loadColumns());
+  // The README over the library, as with Quick Look: Space opens and closes
+  // it, and the arrow keys still move through the list behind it.
+  let reading = $state(false);
   let actionProblem = $state<Problem | null>(null);
   let openers = $state<Opener[]>([]);
   let hintFor = $state<number | null>(null);
@@ -439,6 +443,7 @@
     "reveal",
     "openTerminal",
     "openOnGitHub",
+    "readme",
     "copyPath",
     "copyURL",
     "allowFull",
@@ -466,6 +471,10 @@
         return;
       case "openOnGitHub":
         one(VS.OpenOnGitHub);
+        return;
+      case "readme":
+        if (reading || (!many && selected?.path && selected.updatedAt)) reading = !reading;
+        tick().then(() => list?.focus());
         return;
       case "copyPath":
         copy("paths");
@@ -677,10 +686,17 @@
           e.preventDefault();
           if (find) find = "";
           else list?.focus();
+        } else if (reading) {
+          reading = false;
         } else if (many && selectedId !== null) {
           select(selectedId);
         }
         return;
+    }
+    if (e.key === " " && !inFind && !onButton && !hasMod(e)) {
+      e.preventDefault();
+      command("readme");
+      return;
     }
     // Type-to-find: a printable key while the list has focus starts a Find.
     if (!inFind && !onButton && e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey && e.key !== " ") {
@@ -791,7 +807,7 @@
     {/if}
   </div>
 
-  <div class="grid min-h-0 grid-cols-[200px_minmax(0,1fr)_320px]">
+  <div class="relative grid min-h-0 grid-cols-[200px_minmax(0,1fr)_320px]">
     <Sidebar
       {counts}
       {sources}
@@ -894,6 +910,7 @@
             act(() => VS.GetFullHistory([id]));
           }}
           onremove={() => remove([selected!.id])}
+          onreadme={() => command("readme")}
           onrestore={() => {
             const id = selected!.id;
             act(() => VS.Restore([id]));
@@ -903,6 +920,16 @@
         <p class="text-muted-foreground m-0 p-4">Select a repo to see it here.</p>
       {/if}
     </aside>
+    {#if reading && view === "library" && !many && selected}
+      {@const r = selected}
+      <div class="bg-background absolute inset-y-0 right-0 left-[200px] z-20 border-l">
+        {#if r.path && r.updatedAt}
+          <Readme large id={r.id} name={r.fullName} updatedAt={r.updatedAt} ontoggle={() => command("readme")} />
+        {:else}
+          <p class="text-muted-foreground m-0 p-4">{r.fullName} isn't downloaded yet, so there's no README to show.</p>
+        {/if}
+      </div>
+    {/if}
   </div>
 
   {#if actionProblem && (!selected || view !== "library")}

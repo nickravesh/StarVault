@@ -24,9 +24,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"flag"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"log"
 	"net"
 	"net/http"
@@ -42,6 +46,46 @@ var owners = []string{"charmbracelet", "spf13", "toolsmith", "maya-dev", "orbit"
 var words = []string{"bubbletea", "cobra", "fastjson", "dotfiles", "engine", "lipgloss", "viper", "parser", "glow", "atlas",
 	"ripple", "lantern", "harbor", "compass", "meadow", "ember", "cinder", "summit", "beacon", "willow"}
 var langs = []string{"Go", "Rust", "TypeScript", "Python", "C", "Zig", ""}
+
+// richReadme has what a README may hold: a script, a picture in the repo
+// and one elsewhere, links, and a word that's nowhere else.
+const richReadme = `# Lantern
+
+<p align="center"><img src="logo.png" alt="Lantern's logo" width="48"></p>
+<script>document.title = "a README ran a script"</script>
+
+![build](https://ci.invalid/badge.svg) A quiet little thing, good for zanzibarite collectors.
+
+## Usage
+
+See the [guide](docs/guide.md), the [site](https://lantern.invalid/) or [below](#licence).
+
+~~~go
+lantern.Light("the way")
+~~~
+
+| Option | Default |
+|--------|--------:|
+| glow   | 11      |
+
+- [x] light
+- [ ] dark
+
+## Licence
+
+> MIT, as ever.
+`
+
+// logo is a small PNG.
+var logo = func() string {
+	img := image.NewRGBA(image.Rect(0, 0, 48, 48))
+	for i := range 48 * 48 {
+		img.Set(i%48, i/48, color.RGBA{uint8(200 + i%48), uint8(120 + i/48), 60, 255})
+	}
+	var b bytes.Buffer
+	_ = png.Encode(&b, img)
+	return b.String()
+}()
 
 // fakeToken is a token the fake GitHub accepts. It opens nothing.
 const fakeToken = "github_pat_fake0fake0fake0fake0fake"
@@ -117,8 +161,12 @@ func main() {
 	gh.AddUser(sam)
 	// Repos nobody starred, for adding by hand.
 	for i, name := range []string{"loose/lantern", "loose/harbor", "loose/quarry"} {
+		files := map[string]string{"README.md": "# " + name + "\n\nNobody starred this one.\n"}
+		if name == "loose/lantern" {
+			files = map[string]string{"README.md": richReadme, "logo.png": logo, "docs/guide.md": "# Guide\n"}
+		}
 		if err := fx.Add(testsupport.FixtureSpec{FullName: name, Commits: 2,
-			Files: map[string]string{"README.md": "# " + name + "\n\nNobody starred this one.\n"}}); err != nil {
+			Files: files}); err != nil {
 			log.Fatalf("fixture %s: %v", name, err)
 		}
 		gh.AddRepo(&testsupport.FakeRepo{ID: int64(6000 + i), FullName: name, SizeKB: int64(40 + i), DefaultBranch: "main",

@@ -89,13 +89,14 @@ func main() {
 	rows.setup(r, filepath.Join(tmp, "index.db"))
 	defer rows.close()
 
+	readme := &readmeCheck{}
 	secondSeen := make(chan struct{}, 1)
 	app := application.New(application.Options{
 		Name:     "StarVault checklist",
 		Logger:   slog.New(&logCapture{r: r}),
 		LogLevel: slog.LevelWarn,
 		Services: []application.Service{application.NewService(rows)},
-		Assets:   application.AssetOptions{Handler: application.AssetFileServerFS(assets)},
+		Assets:   application.AssetOptions{Handler: readme.wrap(application.AssetFileServerFS(assets))},
 		Mac:      application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: false},
 		SingleInstance: &application.SingleInstanceOptions{
 			UniqueID: uniqueID,
@@ -191,6 +192,7 @@ func main() {
 		select {
 		case m := <-jsDone:
 			r.page(m)
+			readme.report(r, m)
 		case <-time.After(60 * time.Second):
 			r.check("page checks finished", true, false, "the page didn't finish its checks")
 		}

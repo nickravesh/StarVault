@@ -342,7 +342,7 @@ func (s *Service) CreateVaultWithLimit(ctx context.Context, path, login string, 
 			lock.release()
 		}
 	}()
-	_ = os.WriteFile(filepath.Join(clean, ".starvault", "README.txt"), []byte(readme), 0o644)
+	_ = os.WriteFile(filepath.Join(clean, ".starvault", "README.txt"), []byte(vaultReadme), 0o644)
 
 	db, err := index.Open(s.indexFor(vf.ID))
 	if err != nil {
@@ -706,7 +706,7 @@ func newID() string {
 	return hex.EncodeToString(b[:])
 }
 
-const readme = `This folder is StarVault's own data for this vault.
+const vaultReadme = `This folder is StarVault's own data for this vault.
 
 - vault.json describes the vault.
 - staging/ holds downloads in progress. It's emptied when StarVault starts.

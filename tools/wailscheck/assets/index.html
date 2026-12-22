@@ -33,6 +33,17 @@ try {
   try { frameReachable = !!frame.contentDocument; } catch { frameReachable = false; }
   show({ frameScriptRan, frameReachable });
 
+  // 1b. A README frame the app's own handler serves, whose links point back
+  //     at that handler (readme.go counts what it's asked for).
+  let readmeStayed = "";
+  window.addEventListener("message", (e) => { if (e.data?.readmeStayed) readmeStayed = e.data.readmeStayed; });
+  const linked = document.createElement("iframe");
+  linked.setAttribute("sandbox", "allow-scripts");
+  linked.src = "/readme/page";
+  document.getElementById("side").append(linked);
+  for (let i = 0; i < 50 && !readmeStayed; i++) await sleep(100);
+  show({ readmeStayed });
+
   // 2. The drop handler. A synthetic drop proves the page's side; a real
   //    drag from a browser is a manual check.
   const drop = document.getElementById("drop");

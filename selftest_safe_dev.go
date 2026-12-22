@@ -236,6 +236,11 @@ const safeHelpers = `
     const mac = /Mac/.test(navigator.platform);
     document.body.dispatchEvent(new KeyboardEvent("keydown", { key: k, metaKey: mac, ctrlKey: !mac, bubbles: true, cancelable: true, ...more }));
   };
+  // tap is a key on its own, in the list.
+  const tap = (k) => {
+    list().focus();
+    list().dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
+  };
   const key = (k) => {
     const mac = /Mac/.test(navigator.platform);
     list().focus();

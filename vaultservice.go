@@ -14,6 +14,7 @@ import (
 	"starvault/core/github"
 	"starvault/core/index"
 	"starvault/core/platform"
+	"starvault/core/readme"
 	"starvault/core/vault"
 )
 
@@ -39,6 +40,18 @@ type VaultService struct {
 	svc   *vault.Service
 	shell *shell
 	test  *selfTest // the development self-test; nil otherwise
+
+	readmes *readme.Server
+}
+
+// newVaultService returns the service with what the window's handler needs
+// before the app starts.
+func newVaultService() *VaultService {
+	s := &VaultService{}
+	s.readmes = readme.NewServer(func(url string) error {
+		return s.test.browser(s.app.Browser.OpenURL)(url)
+	})
+	return s
 }
 
 // ServiceStartup creates the core service and forwards its events.
@@ -281,6 +294,23 @@ func (s *VaultService) Selection(ctx context.Context, ids []int64) (vault.Select
 func (s *VaultService) Links(ctx context.Context, ids []int64) (vault.Links, error) {
 	l, prob := s.svc.Links(ctx, ids)
 	return l, fail(prob)
+}
+
+// Readme renders a kept repo's README for its frame. With images, the ones
+// on other servers are loaded. A repo without a README has no address.
+func (s *VaultService) Readme(ctx context.Context, id int64, images bool) (readme.View, error) {
+	repo, prob := s.svc.ReadmeSource(ctx, id)
+	if prob != nil {
+		return readme.View{}, fail(prob)
+	}
+	v, err := s.readmes.Show(repo, images)
+	if errors.Is(err, readme.ErrNone) {
+		return readme.View{}, nil
+	}
+	if err != nil {
+		return v, fail(domain.NewProblem(domain.CodeOpenFailed, domain.ScopeRepo, "StarVault couldn't read the README.", err.Error()))
+	}
+	return v, nil
 }
 
 // OpenTerminal opens a terminal in a kept repo's folder.

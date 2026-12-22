@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"starvault/core/domain"
@@ -31,6 +32,7 @@ func (t *selfTest) breadth() bool {
 		{"drop a link on the window, and add it", t.breadthDrop},
 		{"add a GitHub token, see whose it is, and remove it", t.breadthToken},
 		{"select several repos, act on them together, and undo", t.breadthSelect},
+		{"read a README, open a link in it, and see it larger", t.breadthReadme},
 	})
 	if ok {
 		t.note("breadthDone")
@@ -119,6 +121,44 @@ func (t *selfTest) breadthDrop(ctx context.Context) error {
 		return err
 	}
 	return t.until("it's Safe with full history", func() bool { return len(t.found(ctx, "from:added is:safe")) == 3 })
+}
+
+// breadthReadme shows the README of loose/lantern, which has a script, a
+// picture of its own and one elsewhere (tools/fakegithub). Its frame can't be
+// reached from the page, so this reads what the frame reads; wailscheck
+// clicks a link in such a frame.
+func (t *selfTest) breadthReadme(ctx context.Context) error {
+	if err := t.page(`
+	  await pick("loose/lantern");
+	  const frame = await until("the README's frame", () => document.querySelector("aside iframe"));
+	  if (frame.getAttribute("sandbox") !== "") throw new Error("the README's frame isn't sandboxed");
+	  if (frame.contentDocument) throw new Error("the page can reach into the README's frame");
+	  const read = async (f) => (await fetch(f.getAttribute("src"))).text();
+	  let html = await read(frame);
+	  if (/<script|document\.title/.test(html)) throw new Error("the README's script got through");
+	  if (!/<img src="data:image\/png/.test(html)) throw new Error("the README's own picture is missing");
+	  if (/<img src="https:/.test(html)) throw new Error("a picture elsewhere loads without asking");
+	  const click = await fetch(frame.getAttribute("src") + "/1");
+	  if (click.status !== 204) throw new Error("a link answered " + click.status);
+	  const before = frame.getAttribute("src");
+	  (await button("Show images", /^Show images$/)).click();
+	  await until("the README again", () => document.querySelector("aside iframe")?.getAttribute("src") !== before);
+	  html = await read(document.querySelector("aside iframe"));
+	  if (!/<img src="https:\/\/ci\.invalid/.test(html)) throw new Error("Show images didn't show them");
+	  tap(" ");
+	  const large = await until("the larger README", () => [...document.querySelectorAll("section")].find((s) => /^loose\/lantern/.test(s.innerText) && s.querySelector("iframe")));
+	  if (document.title !== "StarVault") throw new Error("the title is now " + document.title);
+	  tap("Escape");
+	  await until("it to close", () => !large.isConnected);
+	`); err != nil {
+		return err
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if want := []string{"https://lantern.invalid/"}; !slices.Equal(t.links, want) {
+		return fmt.Errorf("opened %q in the browser, want %q", t.links, want)
+	}
+	return nil
 }
 
 // breadthSelect selects with ⇧, ⌘ and Select All, then removes three repos

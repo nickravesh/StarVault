@@ -4,6 +4,7 @@
   // Return opens, ⌥⌘R shows the folder, ⌘R updates now.
   import { Clipboard } from "@wailsio/runtime";
   import { Button } from "$lib/components/ui/button";
+  import Readme from "./Readme.svelte";
   import { PRESERVED, STATUS, clauses, refName, sourceNames, sentence } from "./status";
   import { bytes, date, exact, relTime, splitName } from "./format";
   import { clock } from "./clock.svelte";
@@ -37,6 +38,8 @@
     onfullhistory: () => void;
     onremove: () => void;
     onrestore: () => void;
+    /** show the README larger */
+    onreadme: () => void;
   };
   let {
     repo,
@@ -59,6 +62,7 @@
     onfullhistory,
     onremove,
     onrestore,
+    onreadme,
   }: Props = $props();
 
   let copied = $state<number | null>(null);
@@ -96,7 +100,7 @@
   let from = $derived(sourceNames(repo.sources));
 </script>
 
-<div class="flex flex-col gap-3 p-4">
+<div class="flex min-h-full flex-col gap-3 p-4">
   <div>
     <h2 class="m-0 text-[20px] leading-tight font-semibold break-words" data-selectable>{n.name}</h2>
     <p class="text-muted-foreground m-0 mt-0.5 break-words" data-selectable>
@@ -251,5 +255,8 @@
       <summary>Details for the curious</summary>
       <pre class="font-mono text-[11px] break-words whitespace-pre-wrap" data-selectable>{repo.problemDetail}</pre>
     </details>
+  {/if}
+  {#if kept && !removed && !missing}
+    <Readme id={repo.id} name={repo.fullName} updatedAt={repo.updatedAt ?? ""} ontoggle={onreadme} />
   {/if}
 </div>

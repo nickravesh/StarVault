@@ -5,6 +5,7 @@ import (
 
 	"starvault/core/domain"
 	"starvault/core/index"
+	"starvault/core/readme"
 )
 
 // ListIDs returns the ids of everything a query finds, in the list's order,
@@ -119,6 +120,19 @@ func (s *Service) Links(ctx context.Context, ids []int64) (Links, *domain.Proble
 		}
 	}
 	return l, nil
+}
+
+// ReadmeSource says where a kept repo's README is read from.
+func (s *Service) ReadmeSource(ctx context.Context, id int64) (readme.Repo, *domain.Problem) {
+	path, prob := s.keptPath(ctx, id)
+	if prob != nil {
+		return readme.Repo{}, prob
+	}
+	rv, prob := s.Repo(ctx, id)
+	if prob != nil {
+		return readme.Repo{}, prob
+	}
+	return readme.Repo{Dir: path, FullName: rv.FullName, Branch: rv.DefaultBranch}, nil
 }
 
 // OpenTerminal opens a terminal in a kept repo's folder.

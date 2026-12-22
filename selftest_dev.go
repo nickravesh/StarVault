@@ -46,6 +46,7 @@ type selfTest struct {
 	mu           sync.Mutex
 	marks        map[string]int64 // step → ms since launch
 	opened       string
+	links        []string // addresses opened in the browser
 	errors       []string
 	notified     []string
 	choose       string // what the folder dialog answers
@@ -177,6 +178,19 @@ func (t *selfTest) opener(o vault.Opener) vault.Opener {
 		return o
 	}
 	return testOpener{t: t, Opener: o}
+}
+
+// browser records links instead of opening them in the test machine's browser.
+func (t *selfTest) browser(open func(string) error) func(string) error {
+	if t == nil {
+		return open
+	}
+	return func(url string) error {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		t.links = append(t.links, url)
+		return nil
+	}
 }
 
 // notifier records notifications instead of showing them, so the

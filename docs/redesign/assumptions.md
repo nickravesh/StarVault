@@ -155,7 +155,7 @@ Run on 2026-12-21 on macOS 27.2 (Apple silicon), and on 2026-12-22 in CI on Wind
 
 ## 10. Phase 4 results
 
-Run on 2026-12-22 on macOS 27.2 (Apple silicon), against the fake GitHub. **No CI run has passed yet.** The first one, the same day, found the three faults under "Found by CI".
+Run on 2026-12-22 on macOS 27.2 (Apple silicon), against the fake GitHub. **CI passes on Ubuntu, not yet on Windows and macOS**; what it found is under "Found by CI".
 
 **Every story in [01-experience.md](01-experience.md) was walked.** "Self-test" means a step of it in the real window, which CI repeats. "By eye" means looked at in the app, in a browser through Wails' server mode.
 
@@ -189,10 +189,15 @@ Run on 2026-12-22 on macOS 27.2 (Apple silicon), against the fake GitHub. **No C
 - **The token's stores (P4)** are tested only in CI, so nobody's own Keychain is touched.
 - **The command line** works beside the app and after it quits. Its socket on Windows is untested until CI runs.
 
-**Found by CI** (first run, `f7aa504`), and fixed; the fixes are waiting for the next run:
+**Found by CI.** The first run (`f7aa504`):
 
 - **Ubuntu:** the slow Find above. It stopped the job before the self-test and the soak, which now run anyway.
 - **Windows:** Remove failed with "folder busy" just after a vault was opened. The likely cause is StarVault itself, which had the folder open to read its README. Moving a folder now waits for a short hold to end.
 - **Windows:** opening PowerShell or Command Prompt in a repo ran nothing (`TestStartConsole`).
+
+The second run (`2f75a25`) confirmed those three fixes. Ubuntu passed everything, with the slowest Find at 20.8 ms; it was 26.4 ms on Windows and 18.1 ms on macOS. Windows passed every test and the whole self-test. Two things failed:
+
+- **macOS:** ⌘⌫ did nothing in the self-test, the failure CI has had there since phase 3. The likely cause: on a slow start the window didn't know yet that it was on a Mac, and ignored every ⌘ shortcut. Making the window believe that gives the same failure on this Mac. Fixed, and waiting for the next run.
+- **Windows:** in the Wails checklist, a click on a link in a README frame didn't reach the app within 0.7 s. **Not explained yet**: the machine was slow (the page took 23 s to start), but the app's self-test only fetches the link's address, so nothing else proves that a click works there. The check now waits up to 15 s, clicks a second time, and says what the browser blocked.
 
 **Not checked:** a token made on the real GitHub (G11), a real avatar, terminals other than macOS's own, and the save dialog of Export Activity, which the self-test answers by itself.

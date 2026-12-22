@@ -5,8 +5,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
+
+	"starvault/core/domain"
 )
 
 // VerifyResult says whether a copy's objects are intact.
@@ -91,4 +96,89 @@ func damagedLine(l string) bool {
 		return !strings.HasPrefix(low, "warning")
 	}
 	return false
+}
+
+// Repair replaces a copy's damaged objects with good ones from GitHub
+// (system design §3.6). It fetches every object again into a clean
+// repository at scratch (git won't refetch over a damaged object it
+// holds), moves that pack into the copy, then promotes as an update would.
+// A repack then drops the damaged packs, but only once every object they
+// hold is readable elsewhere: nothing GitHub no longer has is lost (K9),
+// and history only a preserved version held stays damaged, for Verify to
+// report. scratch is deleted afterwards.
+func (e *Engine) Repair(ctx context.Context, req UpdateRequest, scratch string) (UpdateResult, error) {
+	if err := e.refetchInto(ctx, req, scratch); err != nil {
+		return UpdateResult{}, err
+	}
+	res, err := e.Update(ctx, req)
+	if err != nil {
+		return res, err
+	}
+	// Reading an object, git falls back to another copy when one is
+	// damaged; -F rereads every object rather than copying packed bytes.
+	// It fails, deleting nothing, if any object has no good copy.
+	_, _ = e.run(ctx, req.Dir, "repack", "-a", "-d", "-F", "--keep-unreachable", "-q")
+	// Loose objects that also have a packed copy, damaged ones among them,
+	// can go.
+	if _, err := e.run(ctx, req.Dir, "prune-packed", "-q"); err != nil {
+		return res, classifyAs(err, "repair")
+	}
+	return res, nil
+}
+
+// refetchInto fetches what the copy keeps from GitHub into a new bare
+// repository at scratch, and moves the pack it gets into the copy.
+func (e *Engine) refetchInto(ctx context.Context, req UpdateRequest, scratch string) error {
+	_ = os.RemoveAll(scratch)
+	defer os.RemoveAll(scratch)
+	format, err := e.run(ctx, req.Dir, "rev-parse", "--show-object-format")
+	if err != nil {
+		return classifyAs(err, "repair")
+	}
+	if _, err := e.run(ctx, "", "init", "--bare", "-q", "--object-format="+strings.TrimSpace(string(format)), scratch); err != nil {
+		return classifyAs(err, "repair")
+	}
+	// unpackLimit 1 keeps even a small fetch as a pack, so one rename
+	// moves it.
+	args := []string{"-c", "fetch.unpackLimit=1", "fetch", "--no-tags", "--no-write-fetch-head", "--progress", "--no-recurse-submodules"}
+	url := e.CloneURL(req.FullName)
+	if req.History == domain.HistoryCurrent {
+		if req.DefaultBranch == "" {
+			return domain.NewProblem(domain.CodeGitFailed, domain.ScopeRepo, "GitHub didn't say which branch to keep.", "no default branch")
+		}
+		args = append(args, "--depth", "1", "--", url, "+refs/heads/"+req.DefaultBranch+":refs/heads/"+req.DefaultBranch)
+	} else {
+		args = append(args, "--", url, "+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*")
+	}
+	if err := e.runWithProgress(ctx, scratch, req.Progress, args...); err != nil {
+		return classifyAs(err, "repair")
+	}
+	packs, _ := filepath.Glob(filepath.Join(scratch, "objects", "pack", "pack-*.pack"))
+	into := filepath.Join(req.Dir, ".git", "objects", "pack")
+	for _, p := range packs {
+		base := strings.TrimSuffix(p, ".pack")
+		// The .idx goes last: git finds a pack by its index.
+		for _, ext := range []string{".pack", ".rev", ".idx"} {
+			if _, err := os.Stat(base + ext); err != nil {
+				continue
+			}
+			if err := os.Rename(base+ext, filepath.Join(into, filepath.Base(base)+ext)); err != nil {
+				return domain.Internal(fmt.Errorf("repair: %w", err))
+			}
+		}
+	}
+	return nil
+}
+
+// Maintain is the weekly housekeeping of a copy (system design §3.6): it
+// rolls small packs into larger ones and packs loose refs. It deletes only
+// packs whose every object is in a new one, and never prunes (K9).
+func (e *Engine) Maintain(ctx context.Context, dir string) error {
+	if _, err := e.run(ctx, dir, "repack", "-d", "-l", "--geometric=2", "-q"); err != nil {
+		return classifyAs(err, "maintain")
+	}
+	if _, err := e.run(ctx, dir, "pack-refs", "--all"); err != nil {
+		return classifyAs(err, "maintain")
+	}
+	return nil
 }

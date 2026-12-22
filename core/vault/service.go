@@ -36,6 +36,8 @@ type Git interface {
 	PreserveGone(ctx context.Context, dir, defaultBranch string, now time.Time) ([]gitengine.PreservedRef, error)
 	Preserved(ctx context.Context, dir string) ([]gitengine.PreservedRef, error)
 	Verify(ctx context.Context, dir string, full bool) (gitengine.VerifyResult, error)
+	Repair(ctx context.Context, req gitengine.UpdateRequest, scratch string) (gitengine.UpdateResult, error)
+	Maintain(ctx context.Context, dir string) error
 	FolderFacts(ctx context.Context, dir string) (head, branch string, at time.Time, lfs bool, submodules int)
 }
 
@@ -87,6 +89,11 @@ type Config struct {
 	CheckJitter  time.Duration
 	ConfirmAfter time.Duration
 	ProbeEvery   time.Duration
+	// Maintenance: how often each copy is checked, checked fully, and
+	// repacked (system design §3.6).
+	VerifyEvery     time.Duration
+	VerifyFullEvery time.Duration
+	RepackEvery     time.Duration
 	// RunawayMinBytes is the runaway guard's floor.
 	RunawayMinBytes int64
 	// OversizeMinBytes is the oversize check's floor: smaller working trees
@@ -161,6 +168,9 @@ func New(cfg Config) *Service {
 	def(&cfg.CheckJitter, domain.CheckJitter)
 	def(&cfg.ConfirmAfter, domain.GoneConfirmAfter)
 	def(&cfg.ProbeEvery, domain.GoneProbeEvery)
+	def(&cfg.VerifyEvery, domain.VerifyEvery)
+	def(&cfg.VerifyFullEvery, domain.VerifyFullEvery)
+	def(&cfg.RepackEvery, domain.RepackEvery)
 	def(&cfg.NotifyDelay, 2*time.Second)
 	def(&cfg.DiskWatchEvery, domain.DiskWatchEvery)
 	def(&cfg.RemovedKeep, domain.RemovedKeep)

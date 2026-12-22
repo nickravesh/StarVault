@@ -27,7 +27,7 @@ const (
 type job struct {
 	cancel context.CancelFunc
 	class  int
-	kind   string // "download", "update" or "upgrade"
+	kind   string // "download", "update", "upgrade" or kindUpkeep
 	// adds is what a download is expected to add to the vault, for the
 	// space limit.
 	adds int64
@@ -128,6 +128,8 @@ func (v *openVault) pass() {
 		v.checkFolders()
 		v.trashOld(now)
 		v.snapshot(false)
+		_ = v.db.SpreadUpkeep(v.ctx, v.s.cfg.VerifyEvery, v.s.cfg.RepackEvery, now)
+		v.verifiedAll() // the last ones may have been removed instead
 	}
 	if v.paused(now) {
 		return
@@ -140,6 +142,7 @@ func (v *openVault) pass() {
 	v.startListings(now)
 	v.startProbes(now)
 	v.fill(now)
+	v.upkeep(now)
 }
 
 // paused reports whether the user paused updates, and stops any work in
@@ -177,10 +180,13 @@ func (v *openVault) fill(now time.Time) {
 	v.mu.Lock()
 	limit := v.conc.limit(now)
 	running := len(v.active)
-	low := 0
+	low, upkeep := 0, 0
 	for _, j := range v.active {
 		if j.class >= classDownload {
 			low++
+		}
+		if j.kind == kindUpkeep {
+			upkeep++
 		}
 	}
 	offline := now.Before(v.offlineUntil)
@@ -206,6 +212,8 @@ func (v *openVault) fill(now time.Time) {
 		busy = busy || v.probing[id] || v.locked[id]
 		if !busy {
 			delete(v.requested, id)
+		} else {
+			v.yieldUpkeep(id)
 		}
 		v.mu.Unlock()
 		if busy {
@@ -231,7 +239,7 @@ func (v *openVault) fill(now time.Time) {
 	if err != nil {
 		return
 	}
-	v.noteCaughtUp(len(changed) == 0 && running == 0)
+	v.noteCaughtUp(len(changed) == 0 && running == upkeep)
 	for _, w := range changed {
 		if !v.start(w, classChanged, now) {
 			return
@@ -304,6 +312,9 @@ func (v *openVault) start(w index.Work, class int, now time.Time) bool {
 	v.mu.Lock()
 	_, busy := v.active[w.RepoID]
 	busy = busy || v.probing[w.RepoID] || v.locked[w.RepoID]
+	if busy && class <= classChanged {
+		v.yieldUpkeep(w.RepoID)
+	}
 	v.mu.Unlock()
 	if busy {
 		return true

@@ -32,6 +32,9 @@ type StatusFacts struct {
 	HasCopy bool
 	// Busy reports whether an operation for the repo is running or queued.
 	Busy bool
+	// Damaged reports whether the copy has damaged objects GitHub couldn't
+	// replace.
+	Damaged bool
 }
 
 // Held reports whether the repo is waiting for the user's OK. An allowable
@@ -55,6 +58,9 @@ func DeriveStatus(f StatusFacts, now time.Time) Status {
 	switch {
 	case f.Upstream == UpstreamGone || f.Upstream == UpstreamBlocked:
 		return StatusGone
+	case f.Damaged:
+		// Never Safe: it needs a person, like any repo that can't update.
+		return StatusCantUpdate
 	case f.ProblemCode != "" && !f.ProblemSince.IsZero() && now.Sub(f.ProblemSince) > CantUpdateAfter:
 		return StatusCantUpdate
 	case f.Held():

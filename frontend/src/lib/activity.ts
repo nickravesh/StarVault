@@ -115,6 +115,16 @@ export function line(e: ActivityEntry): Line {
       return l(`Couldn't move the vault to ${str(d.to)}; it stays where it was`, "", undefined);
     case "moveLeftovers":
       return l(`Some files at ${str(d.from)} couldn't be deleted after the move; you can delete that folder`, "", undefined);
+    case "damaged": {
+      const n = num(d.count);
+      return l("", `: ${plural(n, "file", "files")} in its history ${n === 1 ? "is" : "are"} damaged on disk, and GitHub couldn't replace ${n === 1 ? "it" : "them"}`);
+    }
+    case "repaired":
+      return l("Repaired ", ": files damaged on disk were downloaded from GitHub again");
+    case "verified": {
+      const damaged = num(d.damaged);
+      return l(`Verified ${plural(num(d.count), "repo", "repos")}: ${damaged > 0 ? `${count(damaged)} damaged` : "all intact"}`, "", undefined);
+    }
     case "indexRebuilt":
       return l("Rebuilt the index from the vault folder", "", undefined);
     case "spaceLimit":

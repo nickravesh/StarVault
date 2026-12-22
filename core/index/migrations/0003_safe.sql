@@ -24,10 +24,14 @@ ALTER TABLE repos ADD COLUMN upgrade_requested_at TEXT;
 
 -- Maintenance (§3.6): a connectivity check about monthly, a full check
 -- quarterly, and a repack weekly, each spread so they don't bunch up.
+-- damaged counts the objects the last check found damaged that couldn't be
+-- repaired from GitHub. It isn't one of the problem columns: an update that
+-- succeeds clears those, and doesn't repair older history.
 ALTER TABLE repos ADD COLUMN next_verify_at TEXT;
 ALTER TABLE repos ADD COLUMN verified_at TEXT;
 ALTER TABLE repos ADD COLUMN verified_full_at TEXT;
 ALTER TABLE repos ADD COLUMN next_repack_at TEXT;
+ALTER TABLE repos ADD COLUMN damaged INTEGER NOT NULL DEFAULT 0;
 
 UPDATE repos SET
   next_verify_at = strftime('%Y-%m-%dT%H:%M:%S.000000000Z', 'now', '+' || (abs(random()) % 2592000) || ' seconds'),

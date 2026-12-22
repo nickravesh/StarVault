@@ -188,6 +188,11 @@ func (s *VaultService) RebuildIndex(ctx context.Context) (vault.VaultInfo, error
 	return v, fail(prob)
 }
 
+// VerifyVault checks every copy fully, now (Help → Verify Vault Now).
+func (s *VaultService) VerifyVault(ctx context.Context) error {
+	return fail(s.svc.VerifyVault(ctx))
+}
+
 // MoveVault moves the vault to an empty or new folder (Settings → Vault →
 // Move vault…). Across volumes it copies in the background.
 func (s *VaultService) MoveVault(ctx context.Context, path string) error {

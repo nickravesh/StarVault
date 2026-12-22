@@ -187,6 +187,8 @@ type CopyFacts struct {
 	FolderHead   string
 	FolderBranch string
 	FolderAt     time.Time
+	// Checked is set for a download: git checked every object as it came.
+	Checked bool
 	// DefaultBranch, if set, is the branch the copy follows.
 	DefaultBranch string
 	LFS           bool
@@ -207,15 +209,21 @@ type CopyFacts struct {
 // FinishDownload records a completed first copy and ends its operation. A
 // hold the user allowed ends with it: it was about the download.
 func (db *DB) FinishDownload(ctx context.Context, repoID int64, f CopyFacts, now time.Time) (int64, error) {
+	var checked time.Time
+	if f.Checked {
+		checked = now
+	}
 	return db.write(ctx, func(tx *sql.Tx) (bool, error) {
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE repos SET folder = ?, disk_bytes = ?, history = ?, last_updated_at = ?, last_checked_at = ?, hold = '',
 				pushed_at_seen = COALESCE(?, upstream_pushed_at), next_check_at = ?, folder_state = '', folder_head = ?,
 				folder_branch = ?, folder_commit_at = ?, lfs = ?, submodules = ?,
 				problem_code = '', problem_since = NULL, problem_sentence = '', problem_detail = '', problem_noted_at = NULL,
-				next_attempt_at = NULL, attempts = 0
+				next_attempt_at = NULL, attempts = 0,
+				damaged = 0, verified_at = ?, verified_full_at = ?,
+				next_verify_at = NULL, next_repack_at = NULL
 			WHERE id = ?`, f.Folder, f.DiskBytes, string(f.History), ts(now), ts(now), ts(f.PushedAtSeen), ts(f.NextCheck),
-			f.FolderHead, f.FolderBranch, ts(f.FolderAt), f.LFS, f.Submodules, repoID); err != nil {
+			f.FolderHead, f.FolderBranch, ts(f.FolderAt), f.LFS, f.Submodules, ts(checked), ts(checked), repoID); err != nil {
 			return false, err
 		}
 		_, err := tx.ExecContext(ctx, `DELETE FROM operations WHERE repo_id = ?`, repoID)

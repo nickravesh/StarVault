@@ -120,7 +120,9 @@ func TestStatusSQLMatchesDerive(t *testing.T) {
 					for _, copy := range []bool{false, true} {
 						for _, busy := range []bool{false, true} {
 							id++
-							f := domain.StatusFacts{Upstream: u, ProblemSince: ps, Hold: h, Allowed: al, HasCopy: copy, Busy: busy}
+							// A third of the copies are damaged, spread over
+							// every other fact.
+							f := domain.StatusFacts{Upstream: u, ProblemSince: ps, Hold: h, Allowed: al, HasCopy: copy, Busy: busy, Damaged: copy && id%3 == 0}
 							if !ps.IsZero() {
 								f.ProblemCode = domain.CodeGitFailed
 							}
@@ -129,8 +131,8 @@ func TestStatusSQLMatchesDerive(t *testing.T) {
 							if copy {
 								updated = ts(now.Add(-time.Hour))
 							}
-							_, err := db.w.Exec(`INSERT INTO repos (id, github_id, full_name, history, hold, allowed, upstream, problem_code, problem_since, last_updated_at, first_seen_at)
-								VALUES (?, ?, ?, 'full', ?, ?, ?, ?, ?, ?, ?)`, id, id, fmt.Sprintf("o/r%d", id), string(h), string(al), string(u), f.ProblemCode, ts(ps), updated, ts(now))
+							_, err := db.w.Exec(`INSERT INTO repos (id, github_id, full_name, history, hold, allowed, upstream, problem_code, problem_since, last_updated_at, first_seen_at, damaged)
+								VALUES (?, ?, ?, 'full', ?, ?, ?, ?, ?, ?, ?, ?)`, id, id, fmt.Sprintf("o/r%d", id), string(h), string(al), string(u), f.ProblemCode, ts(ps), updated, ts(now), f.Damaged)
 							if err != nil {
 								t.Fatal(err)
 							}

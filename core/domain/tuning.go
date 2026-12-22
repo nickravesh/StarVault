@@ -106,11 +106,10 @@ const (
 	// area before it goes to the system Trash (system design §3.9).
 	RemovedKeep = 30 * 24 * time.Hour
 
-	// VerifyEvery (± VerifyJitter) is how often each copy's connectivity is
-	// checked; every VerifyFullEvery the check is a full one. RepackEvery is
-	// how often an idle copy is repacked (system design §3.6).
+	// VerifyEvery is how often each copy's connectivity is checked; every
+	// VerifyFullEvery the check is a full one. RepackEvery is how often a
+	// copy is repacked (system design §3.6). Each varies by a tenth.
 	VerifyEvery     = 30 * 24 * time.Hour
-	VerifyJitter    = 3 * 24 * time.Hour
 	VerifyFullEvery = 90 * 24 * time.Hour
 	RepackEvery     = 7 * 24 * time.Hour
 

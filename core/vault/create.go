@@ -120,6 +120,7 @@ type openVault struct {
 	pausedUntil  time.Time
 	lastSlow     time.Time
 	diskNotedAt  time.Time
+	upkeepAfter  time.Time // see restUpkeep
 	// id is the vault's id, which never changes; file is guarded by mu.
 	id string
 	// lock is this computer's hold on the vault; nil in a read-only mode.

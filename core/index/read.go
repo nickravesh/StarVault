@@ -293,8 +293,11 @@ type RepoDetail struct {
 	ProblemSince    time.Time `json:"problemSince,omitzero"`
 	ProblemSentence string    `json:"problemSentence"`
 	ProblemDetail   string    `json:"problemDetail"`
-	NextAttemptAt   time.Time `json:"nextAttemptAt,omitzero"`
-	FirstSeenAt     time.Time `json:"firstSeenAt"`
+	// Damaged counts the copy's damaged objects that GitHub couldn't
+	// replace (system design §3.6).
+	Damaged       int       `json:"damaged"`
+	NextAttemptAt time.Time `json:"nextAttemptAt,omitzero"`
+	FirstSeenAt   time.Time `json:"firstSeenAt"`
 	// Sources says where the repo comes from, e.g. "stars:maya-dev" or "added".
 	Sources []string `json:"sources"`
 
@@ -341,7 +344,7 @@ func (db *DB) Repo(ctx context.Context, id int64, now time.Time) (RepoDetail, er
 			r.last_checked_at, r.problem_since, r.problem_sentence, r.problem_detail, r.first_seen_at, r.next_attempt_at,
 			r.folder_state, r.previous_name, `+unstarredSQL+`, r.gone_reason, r.gone_at, r.folder_branch, r.folder_commit_at,
 			r.rewritten_at, r.lfs, r.submodules, r.preserved_bytes, r.preserved_count, r.next_check_at, r.allowed, r.held_bytes,
-			r.upgrade_requested_at IS NOT NULL, r.removed_at
+			r.upgrade_requested_at IS NOT NULL, r.removed_at, r.damaged
 		FROM repos r WHERE r.id = `+idArg, a.list...).Scan(
 		&d.ID, &d.FullName, &d.Description, &d.Language, &d.Status, &d.History, &d.Hold,
 		&d.SizeBytes, &d.SizeIsEstimate, &updated, &starred, &pushed, &d.Stars, &d.Archived, &d.ProblemCode,
@@ -349,7 +352,7 @@ func (db *DB) Repo(ctx context.Context, id int64, now time.Time) (RepoDetail, er
 		&checked, &since, &d.ProblemSentence, &d.ProblemDetail, &first, &next,
 		&d.FolderState, &d.PreviousName, &d.Unstarred, &d.GoneReason, &goneAt, &d.FolderBranch, &folderAt,
 		&rewritten, &d.LFS, &d.Submodules, &d.PreservedBytes, &d.PreservedCount, &nextCheck, &d.Allowed, &d.HeldBytes,
-		&d.UpgradeRequested, &removed)
+		&d.UpgradeRequested, &removed, &d.Damaged)
 	if errors.Is(err, sql.ErrNoRows) {
 		return d, ErrNotFound
 	}

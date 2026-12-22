@@ -119,7 +119,17 @@ func (v *openVault) isPaused(now time.Time) bool {
 // folder. It refuses if work on the repo is already running.
 func (v *openVault) holdRepo(id int64, fn func() *domain.Problem) *domain.Problem {
 	v.mu.Lock()
-	_, busy := v.active[id]
+	j, busy := v.active[id]
+	if busy && j.kind == kindUpkeep {
+		// A check or repack gives way.
+		v.mu.Unlock()
+		release, prob := v.claim(context.Background(), id)
+		if prob != nil {
+			return prob
+		}
+		defer release()
+		return fn()
+	}
 	if busy || v.probing[id] || v.locked[id] {
 		v.mu.Unlock()
 		return domain.NewProblem(domain.CodeFolderBusy, domain.ScopeRepo, "StarVault is working on this repo. Try again in a moment.", "operation in flight")

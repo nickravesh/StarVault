@@ -95,8 +95,10 @@ export function summaryLine(s: Summary, samples: Sample[], now: number, firstRun
     parts.push(plural(c.total, "repo", "repos"));
     parts.push(bytes(c.keptBytes));
     if (needsOK + cant === 0) parts.push("all safe");
-    if (checked) parts.push(`checked ${checked}`);
+    if (checked && !s.verifying) parts.push(`checked ${checked}`);
   }
+  // Help → Verify Vault Now.
+  if (s.verifying) parts.push(`verifying ${count(s.verifying.done)} of ${count(s.verifying.total)}`);
   if (s.problem) parts.push(s.problem.sentence);
   else if (s.fullPassHours > 1 && !listing) parts.push(`every star is checked within about ${s.fullPassHours} h`);
 

@@ -76,6 +76,8 @@ func (o devOverrides) apply(c *vault.Config) {
 	c.ConfirmAfter = scale(domain.GoneConfirmAfter)
 	c.ProbeEvery = scale(domain.GoneProbeEvery)
 	c.AIMDStep = scale(domain.AIMDStep)
+	c.VerifyEvery, c.VerifyFullEvery = scale(domain.VerifyEvery), scale(domain.VerifyFullEvery)
+	c.RepackEvery = scale(domain.RepackEvery)
 	c.Recheck = max(scale(30*time.Second), 200*time.Millisecond)
 }
 

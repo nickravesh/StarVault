@@ -144,6 +144,9 @@ func (s *soak) run(dur time.Duration, n int, every time.Duration, seed int64) []
 	}
 	scale := func(d time.Duration) time.Duration { return time.Duration(float64(d) / s.scale) }
 	cfg.ListEvery, cfg.CheckEvery, cfg.CheckJitter = scale(domain.ListEvery), scale(domain.CheckEvery), scale(domain.CheckJitter)
+	// Checks and repacks run far more often than scaled, so a short soak
+	// proves they lose nothing while everything else churns.
+	cfg.VerifyEvery, cfg.VerifyFullEvery, cfg.RepackEvery = 40*time.Second, 80*time.Second, 20*time.Second
 	cfg.ConfirmAfter, cfg.ProbeEvery, cfg.AIMDStep = scale(domain.GoneConfirmAfter), scale(domain.GoneProbeEvery), scale(domain.AIMDStep)
 	cfg.Recheck = max(scale(30*time.Second), 200*time.Millisecond)
 	s.svc = vault.New(cfg)

@@ -24,11 +24,6 @@ func removedNames(t *testing.T, s *Service) map[string]index.Removal {
 	return out
 }
 
-func exists(p string) bool {
-	_, err := os.Lstat(p)
-	return err == nil
-}
-
 // Remove is a rename into .starvault/removed/, its sources never add the
 // repo back, and Restore is a rename back with no download (spec §3.6).
 func TestRemoveAndRestore(t *testing.T) {

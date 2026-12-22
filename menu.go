@@ -74,6 +74,7 @@ func (sh *shell) appMenu() *application.Menu {
 	m.AddRole(application.WindowMenu)
 
 	help := m.AddSubmenu("Help")
+	help.Add("Verify Vault Now").OnClick(command("verifyVault"))
 	help.Add("Rebuild Index…").OnClick(command("rebuildIndex"))
 	return m
 }

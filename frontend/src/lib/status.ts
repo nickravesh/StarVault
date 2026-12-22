@@ -2,7 +2,7 @@
 // everywhere (glossary, system design §2); colour never carries meaning alone.
 import { Status, History, Hold } from "$bindings/starvault/core/domain/models";
 import type { RepoView, Progress } from "$bindings/starvault/core/vault/models";
-import { bytes, date, relTime, when } from "./format";
+import { bytes, date, plural, relTime, when } from "./format";
 import { goneWhy } from "./activity";
 
 export const STATUS: Record<string, { glyph: string; word: string; cls: string; filter: string }> = {
@@ -62,16 +62,24 @@ export function sentence(r: RepoView, p: Progress | undefined, now: number, free
       }
       return `About ${bytes(r.estimates.fullBytes)} with full history.${room}`;
     case Status.StatusCantUpdate:
+      if (r.damaged > 0) {
+        return `${damagedFiles(r.damaged)} in this repo's history ${r.damaged === 1 ? "is" : "are"} damaged on disk, and GitHub couldn't replace ${r.damaged === 1 ? "it" : "them"}. The rest is kept${r.problemCode ? "" : ", and updates continue"}.`;
+      }
       return `Since ${date(r.problemSince, now)}: ${r.problemSentence || "the download keeps failing."} StarVault tries again ${when(r.nextAttemptAt, now)}.`;
     case Status.StatusGone: {
       const why = goneWhy(r.goneReason);
       const since = r.goneAt ? ` on ${date(r.goneAt, now)}` : "";
+      if (r.damaged > 0) {
+        return `${why || "Deleted on GitHub or made private"}${since}. ${damagedFiles(r.damaged)} in your copy's history ${r.damaged === 1 ? "is" : "are"} damaged on disk; the rest is kept.`;
+      }
       return why ? `${why}${since}. Your copy is safe.` : `Deleted on GitHub or made private${since}. Your copy is safe.`;
     }
     default:
       return "";
   }
 }
+
+const damagedFiles = (n: number) => plural(n, "file", "files");
 
 /**
  * clauses are the facts Safe doesn't cover (system design §2): the folder,

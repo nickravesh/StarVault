@@ -43,6 +43,8 @@ type Summary struct {
 	Drive  string `json:"drive,omitempty"`
 	// Move is set while Move vault runs.
 	Move *MoveProgress `json:"move,omitempty"`
+	// Verifying is set while Verify Vault Now runs.
+	Verifying *VerifyProgress `json:"verifying,omitempty"`
 }
 
 // DiskState is the vault volume's space.
@@ -69,8 +71,10 @@ func (s *Service) Summary(ctx context.Context) (Summary, *domain.Problem) {
 	}
 	sum := Summary{Revision: c.Revision, Vault: info, Counts: c, Active: []int64{}, Listings: []ListingState{}, RateLimit: s.cfg.GitHub.RateLimit()}
 	v.mu.Lock()
-	for id := range v.active {
-		sum.Active = append(sum.Active, id)
+	for id, j := range v.active {
+		if j.kind != kindUpkeep {
+			sum.Active = append(sum.Active, id)
+		}
 	}
 	for _, l := range v.listings {
 		sum.Listings = append(sum.Listings, *l)
@@ -95,6 +99,9 @@ func (s *Service) Summary(ctx context.Context) (Summary, *domain.Problem) {
 		sum.Drive = vaultDrive(v.path)
 	}
 	sum.FullPassHours = v.fullPassHours(ctx)
+	if done, total, err := v.db.VerifyProgress(ctx); err == nil && total > 0 {
+		sum.Verifying = &VerifyProgress{Done: done, Total: total}
+	}
 	sort.Slice(sum.Active, func(i, j int) bool { return sum.Active[i] < sum.Active[j] })
 	sort.Slice(sum.Listings, func(i, j int) bool { return sum.Listings[i].SourceID < sum.Listings[j].SourceID })
 	if sp, margin, reserved, err := v.disk.Status(); err == nil {
@@ -147,7 +154,7 @@ func (s *Service) Repo(ctx context.Context, id int64) (RepoView, *domain.Problem
 		rv.Path, _ = v.repoPath(d.Folder)
 	}
 	v.mu.Lock()
-	if j, ok := v.active[id]; ok {
+	if j, ok := v.active[id]; ok && j.kind != kindUpkeep {
 		rv.Downloading, rv.Operation = true, j.kind
 	}
 	v.mu.Unlock()

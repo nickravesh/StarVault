@@ -16,6 +16,7 @@ const heldSQL = `(r.hold <> '' AND (r.hold NOT IN ('size', 'oversized', 'runaway
 // agree on every combination of facts.
 const statusSQL = `(CASE
   WHEN r.upstream IN ('gone', 'blocked') THEN 'gone'
+  WHEN r.damaged > 0 THEN 'cantUpdate'
   WHEN r.problem_code <> '' AND r.problem_since IS NOT NULL AND r.problem_since < ? THEN 'cantUpdate'
   WHEN ` + heldSQL + ` THEN 'needsOK'
   WHEN r.last_updated_at IS NULL OR EXISTS (SELECT 1 FROM operations o WHERE o.repo_id = r.id) THEN 'updating'

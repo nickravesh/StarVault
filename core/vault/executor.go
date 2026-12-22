@@ -113,7 +113,7 @@ func (v *openVault) place(ctx context.Context, w index.Work, staging string, cr 
 	}
 	// From here the copy exists; record it even if StarVault is quitting.
 	rev, err := v.db.FinishDownload(context.Background(), w.RepoID, index.CopyFacts{
-		Folder: folder, DiskBytes: size, History: w.History, PushedAtSeen: w.PushedAt,
+		Folder: folder, DiskBytes: size, History: w.History, PushedAtSeen: w.PushedAt, Checked: true,
 		NextCheck: v.nextCheck(w.Archived, now), FolderHead: head, FolderBranch: branch, FolderAt: at, LFS: lfs, Submodules: subs,
 	}, now)
 	if err != nil {
@@ -183,19 +183,25 @@ func (v *openVault) adopt(w index.Work) bool {
 // promote, and move the working folder only if that's safe (ADR-005,
 // system design §3.6).
 func (v *openVault) update(ctx context.Context, w index.Work, res *diskguard.Reservation) {
+	v.updateWith(ctx, w, v.git.Update)
+}
+
+// updateWith runs an update, or a repair, which is an update that fetches
+// everything again, and records what it brought. It reports success.
+func (v *openVault) updateWith(ctx context.Context, w index.Work, run func(context.Context, gitengine.UpdateRequest) (gitengine.UpdateResult, error)) bool {
 	dir, err := v.repoPath(w.Folder)
 	if err != nil {
 		v.failed(ctx, w, domain.Internal(err))
-		return
+		return false
 	}
 	now := v.s.cfg.Now()
-	ur, err := v.git.Update(ctx, gitengine.UpdateRequest{
+	ur, err := run(ctx, gitengine.UpdateRequest{
 		Dir: dir, FullName: w.FullName, History: w.History, DefaultBranch: w.DefaultBranch,
 		FolderHead: w.FolderHead, FolderBranch: w.FolderBranch, Progress: v.progress(w.RepoID), Now: now,
 	})
 	if err != nil {
 		v.failed(ctx, w, err)
-		return
+		return false
 	}
 	bg := context.Background()
 	facts := index.CopyFacts{
@@ -237,7 +243,7 @@ func (v *openVault) update(ctx context.Context, w index.Work, res *diskguard.Res
 	}
 	rev, err := v.db.FinishUpdate(bg, w.RepoID, facts, now)
 	if err != nil {
-		return
+		return false
 	}
 	v.clearProblem(domain.CodeOffline)
 	v.s.changed(rev, w.RepoID)
@@ -258,6 +264,7 @@ func (v *openVault) update(ctx context.Context, w index.Work, res *diskguard.Res
 			v.activity("runaway", w.RepoID, 0, map[string]any{"bytes": facts.RunawayBytes})
 		}
 	}
+	return true
 }
 
 // rewriteSidecar keeps a copy's own record current: its name, history and

@@ -267,6 +267,9 @@
       case "updateAll":
         act(() => VS.UpdateNow([]));
         return;
+      case "verifyVault":
+        act(() => VS.VerifyVault());
+        return;
       case "rebuildIndex":
         settingsOpen = false;
         askRebuild();

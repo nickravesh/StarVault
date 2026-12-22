@@ -58,6 +58,12 @@ type RepoRow struct {
 	// Unstarred is set when the repo has left every source ("No longer
 	// starred · kept").
 	Unstarred bool `json:"unstarred"`
+	// Unfollowed is set when only profiles the user stopped following still
+	// list it ("No longer followed").
+	Unfollowed bool `json:"unfollowed"`
+	// Sources says where the repo comes from: "stars:maya-dev", "added", or
+	// "stopped:sam-ops" for a profile no longer followed.
+	Sources []string `json:"sources"`
 }
 
 // Page is a page of the library. Offsets let a virtual list fetch any
@@ -78,11 +84,26 @@ const sizeSQL = `(CASE WHEN r.disk_bytes > 0 THEN r.disk_bytes
 
 var sizeExpr = fmt.Sprintf(sizeSQL, domain.CurrentDiskFactor, domain.FullDiskFactor)
 
-const starredSQL = `(SELECT MAX(m.starred_at) FROM memberships m WHERE m.repo_id = r.id AND m.left_at IS NULL)`
+// followedSQL is true for a membership m of a source the vault still
+// follows. A star list the user stopped following says nothing about now.
+const followedSQL = `m.left_at IS NULL AND m.source_id IN (SELECT id FROM sources WHERE removed_at IS NULL)`
+
+// starredSQL is when a followed profile last starred the repo; arrivedSQL
+// also counts the time a repo was added by hand, for the default order.
+const (
+	starredSQL = `(SELECT MAX(m.starred_at) FROM memberships m WHERE m.repo_id = r.id AND m.left_at IS NULL
+		AND m.source_id IN (SELECT id FROM sources WHERE removed_at IS NULL AND kind = 'stars'))`
+	arrivedSQL = `(SELECT MAX(m.starred_at) FROM memberships m WHERE m.repo_id = r.id AND ` + followedSQL + `)`
+)
 
 // unstarredSQL is true when a repo belonged to a source and has left all of them.
 const unstarredSQL = `(EXISTS (SELECT 1 FROM memberships m WHERE m.repo_id = r.id)
 	AND NOT EXISTS (SELECT 1 FROM memberships m WHERE m.repo_id = r.id AND m.left_at IS NULL))`
+
+// unfollowedSQL is true when only profiles the user stopped following still
+// list the repo ("No longer followed").
+const unfollowedSQL = `(NOT EXISTS (SELECT 1 FROM memberships m WHERE m.repo_id = r.id AND ` + followedSQL + `)
+	AND EXISTS (SELECT 1 FROM memberships m WHERE m.repo_id = r.id AND m.left_at IS NULL))`
 
 // ListRepos returns one page of the library, filtered by a Find query.
 func (db *DB) ListRepos(ctx context.Context, req ListRequest, now time.Time) (Page, error) {
@@ -111,7 +132,7 @@ func (db *DB) ListRepos(ctx context.Context, req ListRequest, now time.Time) (Pa
 	case SortStatus:
 		order = fmt.Sprintf(statusRankSQL, status) + `, lower(r.full_name), r.id`
 	default:
-		order = starredSQL + ` DESC NULLS LAST, r.id DESC`
+		order = arrivedSQL + ` DESC NULLS LAST, r.id DESC`
 	}
 
 	tx, err := db.r.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
@@ -145,7 +166,7 @@ func (db *DB) ListRepos(ctx context.Context, req ListRequest, now time.Time) (Pa
 	rows, err := tx.QueryContext(ctx, `
 		SELECT r.id, r.full_name, r.description, r.language, `+status+`, r.history, r.hold,
 			`+sizeExpr+`, r.disk_bytes = 0, r.last_updated_at, `+starredSQL+`, r.upstream_pushed_at,
-			r.stars, r.archived, r.problem_code, r.folder_state, r.previous_name, `+unstarredSQL+`
+			r.stars, r.archived, r.problem_code, r.folder_state, r.previous_name, `+unstarredSQL+`, `+unfollowedSQL+`, `+sourcesSQL+`
 		FROM repos r WHERE r.id IN (SELECT value FROM json_each(`+b.add(jsonIDs(ids))+`))`, b.list...)
 	if err != nil {
 		return Page{}, err
@@ -155,11 +176,13 @@ func (db *DB) ListRepos(ctx context.Context, req ListRequest, now time.Time) (Pa
 	for rows.Next() {
 		var row RepoRow
 		var updated, starred, pushed sql.NullString
+		var sources string
 		if err := rows.Scan(&row.ID, &row.FullName, &row.Description, &row.Language, &row.Status, &row.History, &row.Hold,
 			&row.SizeBytes, &row.SizeIsEstimate, &updated, &starred, &pushed, &row.Stars, &row.Archived, &row.ProblemCode,
-			&row.FolderState, &row.PreviousName, &row.Unstarred); err != nil {
+			&row.FolderState, &row.PreviousName, &row.Unstarred, &row.Unfollowed, &sources); err != nil {
 			return Page{}, err
 		}
+		_ = json.Unmarshal([]byte(sources), &row.Sources)
 		row.UpdatedAt, row.StarredAt, row.PushedAt = parseTS(updated), parseTS(starred), parseTS(pushed)
 		byID[row.ID] = row
 	}
@@ -171,6 +194,13 @@ func (db *DB) ListRepos(ctx context.Context, req ListRequest, now time.Time) (Pa
 	}
 	return page, nil
 }
+
+// sourcesSQL lists where a repo comes from as JSON: every followed source,
+// then the profiles no longer followed that still list it.
+const sourcesSQL = `(SELECT json_group_array(CASE WHEN s.removed_at IS NOT NULL THEN 'stopped:' || s.login
+		WHEN s.kind = 'added' THEN 'added' ELSE 'stars:' || s.login END ORDER BY s.removed_at IS NOT NULL, s.id)
+	FROM memberships m JOIN sources s ON s.id = m.source_id
+	WHERE m.repo_id = r.id AND m.left_at IS NULL AND (s.removed_at IS NULL OR s.kind = 'stars'))`
 
 // pageIDs runs a query that selects repo ids, in order.
 func pageIDs(ctx context.Context, tx *sql.Tx, q string, list []any) ([]int64, error) {
@@ -221,10 +251,10 @@ func compileTerm(t query.Term, a *args, status string) (string, error) {
 	case "from":
 		if t.Value == "added" {
 			return `EXISTS (SELECT 1 FROM memberships m JOIN sources s ON s.id = m.source_id
-				WHERE m.repo_id = r.id AND m.left_at IS NULL AND s.kind = 'added')`, nil
+				WHERE m.repo_id = r.id AND m.left_at IS NULL AND s.removed_at IS NULL AND s.kind = 'added')`, nil
 		}
 		return fmt.Sprintf(`EXISTS (SELECT 1 FROM memberships m JOIN sources s ON s.id = m.source_id
-			WHERE m.repo_id = r.id AND m.left_at IS NULL AND s.kind = 'stars' AND lower(s.login) = %s)`, a.add(t.Value)), nil
+			WHERE m.repo_id = r.id AND m.left_at IS NULL AND s.removed_at IS NULL AND s.kind = 'stars' AND lower(s.login) = %s)`, a.add(t.Value)), nil
 	case "is":
 		switch t.Value {
 		case "safe", "updating", "gone":
@@ -239,6 +269,8 @@ func compileTerm(t query.Term, a *args, status string) (string, error) {
 			return `r.history = 'full'`, nil
 		case "unstarred":
 			return unstarredSQL, nil
+		case "unfollowed":
+			return unfollowedSQL, nil
 		case "changed":
 			return `r.folder_state = 'yourChanges'`, nil
 		case "preserved":
@@ -255,7 +287,8 @@ func compileTerm(t query.Term, a *args, status string) (string, error) {
 		}
 		return fmt.Sprintf(`%s %s %s`, sizeExpr, op, a.add(t.Bytes)), nil
 	case "starred":
-		return fmt.Sprintf(`EXISTS (SELECT 1 FROM memberships m WHERE m.repo_id = r.id AND m.left_at IS NULL AND %s)`,
+		return fmt.Sprintf(`EXISTS (SELECT 1 FROM memberships m JOIN sources s ON s.id = m.source_id
+			WHERE m.repo_id = r.id AND m.left_at IS NULL AND s.removed_at IS NULL AND s.kind = 'stars' AND %s)`,
 			periodCond("m.starred_at", t, a)), nil
 	case "pushed":
 		return periodCond("r.upstream_pushed_at", t, a), nil
@@ -295,12 +328,9 @@ type RepoDetail struct {
 	ProblemDetail   string    `json:"problemDetail"`
 	// Damaged counts the copy's damaged objects that GitHub couldn't
 	// replace (system design §3.6).
-	Damaged       int       `json:"damaged"`
-	NextAttemptAt time.Time `json:"nextAttemptAt,omitzero"`
-	FirstSeenAt   time.Time `json:"firstSeenAt"`
-	// Sources says where the repo comes from, e.g. "stars:maya-dev" or "added".
-	Sources []string `json:"sources"`
-
+	Damaged        int       `json:"damaged"`
+	NextAttemptAt  time.Time `json:"nextAttemptAt,omitzero"`
+	FirstSeenAt    time.Time `json:"firstSeenAt"`
 	GoneReason     string    `json:"goneReason"`
 	GoneAt         time.Time `json:"goneAt,omitzero"`
 	FolderBranch   string    `json:"folderBranch"`
@@ -336,7 +366,7 @@ func (db *DB) Repo(ctx context.Context, id int64, now time.Time) (RepoDetail, er
 	var d RepoDetail
 	var updated, starred, pushed, checked, since, first, next, goneAt, folderAt, rewritten, nextCheck sql.NullString
 	var folder, removed sql.NullString
-	var topics string
+	var topics, sources string
 	err := db.r.QueryRowContext(ctx, `
 		SELECT r.id, r.full_name, r.description, r.language, `+status+`, r.history, r.hold,
 			`+sizeExpr+`, r.disk_bytes = 0, r.last_updated_at, `+starredSQL+`, r.upstream_pushed_at, r.stars, r.archived, r.problem_code,
@@ -344,7 +374,7 @@ func (db *DB) Repo(ctx context.Context, id int64, now time.Time) (RepoDetail, er
 			r.last_checked_at, r.problem_since, r.problem_sentence, r.problem_detail, r.first_seen_at, r.next_attempt_at,
 			r.folder_state, r.previous_name, `+unstarredSQL+`, r.gone_reason, r.gone_at, r.folder_branch, r.folder_commit_at,
 			r.rewritten_at, r.lfs, r.submodules, r.preserved_bytes, r.preserved_count, r.next_check_at, r.allowed, r.held_bytes,
-			r.upgrade_requested_at IS NOT NULL, r.removed_at, r.damaged
+			r.upgrade_requested_at IS NOT NULL, r.removed_at, r.damaged, `+unfollowedSQL+`, `+sourcesSQL+`
 		FROM repos r WHERE r.id = `+idArg, a.list...).Scan(
 		&d.ID, &d.FullName, &d.Description, &d.Language, &d.Status, &d.History, &d.Hold,
 		&d.SizeBytes, &d.SizeIsEstimate, &updated, &starred, &pushed, &d.Stars, &d.Archived, &d.ProblemCode,
@@ -352,7 +382,7 @@ func (db *DB) Repo(ctx context.Context, id int64, now time.Time) (RepoDetail, er
 		&checked, &since, &d.ProblemSentence, &d.ProblemDetail, &first, &next,
 		&d.FolderState, &d.PreviousName, &d.Unstarred, &d.GoneReason, &goneAt, &d.FolderBranch, &folderAt,
 		&rewritten, &d.LFS, &d.Submodules, &d.PreservedBytes, &d.PreservedCount, &nextCheck, &d.Allowed, &d.HeldBytes,
-		&d.UpgradeRequested, &removed, &d.Damaged)
+		&d.UpgradeRequested, &removed, &d.Damaged, &d.Unfollowed, &sources)
 	if errors.Is(err, sql.ErrNoRows) {
 		return d, ErrNotFound
 	}
@@ -367,28 +397,8 @@ func (db *DB) Repo(ctx context.Context, id int64, now time.Time) (RepoDetail, er
 	d.RemovedAt = parseTS(removed)
 	d.Topics = []string{}
 	_ = json.Unmarshal([]byte(topics), &d.Topics)
-	rows, err := db.r.QueryContext(ctx, `
-		SELECT s.kind, s.login FROM memberships m JOIN sources s ON s.id = m.source_id
-		WHERE m.repo_id = ? AND m.left_at IS NULL ORDER BY s.id`, id)
-	if err != nil {
-		return d, err
-	}
-	defer rows.Close()
 	d.Sources = []string{}
-	for rows.Next() {
-		var kind, login string
-		if err := rows.Scan(&kind, &login); err != nil {
-			return d, err
-		}
-		if kind == string(domain.SourceAdded) {
-			d.Sources = append(d.Sources, "added")
-		} else {
-			d.Sources = append(d.Sources, "stars:"+login)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return d, err
-	}
+	_ = json.Unmarshal([]byte(sources), &d.Sources)
 	d.Preserved, err = db.PreservedVersions(ctx, id)
 	return d, err
 }
@@ -408,6 +418,11 @@ type Counts struct {
 	CurrentOnlySavedBytes int64 `json:"currentOnlySavedBytes"`
 	// Unstarred counts repos that left every source ("No longer starred").
 	Unstarred int `json:"unstarred"`
+	// Unfollowed counts repos only profiles no longer followed still list
+	// ("No longer followed"), and BySource the library's repos per followed
+	// source.
+	Unfollowed int           `json:"unfollowed"`
+	BySource   map[int64]int `json:"bySource"`
 	// ToDownload counts repos with no copy yet that will download (not held).
 	ToDownload int `json:"toDownload"`
 	// LastCheckedAt is when a star list was last read ("checked 12 min ago").
@@ -424,7 +439,7 @@ type Counts struct {
 func (db *DB) Counts(ctx context.Context, now time.Time) (Counts, error) {
 	a := &args{}
 	status := strings.Replace(statusSQL, "?", a.add(cantUpdateCutoff(now)), 1)
-	c := Counts{ByStatus: map[domain.Status]int{}}
+	c := Counts{ByStatus: map[domain.Status]int{}, BySource: map[int64]int{}}
 	for _, s := range domain.AllStatuses {
 		c.ByStatus[s] = 0
 	}
@@ -460,12 +475,28 @@ func (db *DB) Counts(ctx context.Context, now time.Time) (Counts, error) {
 			COALESCE(SUM(CASE WHEN r.history = 'current' AND `+notHeldSQL+` THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN r.history = 'current' AND `+notHeldSQL+` THEN `+saved+` ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN `+unstarredSQL+` THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN `+unfollowedSQL+` THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN r.last_updated_at IS NULL AND r.upstream = 'present'
 				AND `+notHeldSQL+` THEN 1 ELSE 0 END), 0)
-		FROM repos r WHERE r.removed_at IS NULL`).Scan(&c.KeptBytes, &c.RemainingBytes, &c.CurrentOnly, &c.CurrentOnlySavedBytes, &c.Unstarred, &c.ToDownload)
+		FROM repos r WHERE r.removed_at IS NULL`).Scan(&c.KeptBytes, &c.RemainingBytes, &c.CurrentOnly, &c.CurrentOnlySavedBytes, &c.Unstarred, &c.Unfollowed, &c.ToDownload)
 	if err != nil {
 		return c, err
 	}
+	rows, err = tx.QueryContext(ctx, `SELECT m.source_id, COUNT(*) FROM memberships m JOIN repos r ON r.id = m.repo_id
+		WHERE r.removed_at IS NULL AND `+followedSQL+` GROUP BY m.source_id`)
+	if err != nil {
+		return c, err
+	}
+	for rows.Next() {
+		var id int64
+		var n int
+		if err := rows.Scan(&id, &n); err != nil {
+			rows.Close()
+			return c, err
+		}
+		c.BySource[id] = n
+	}
+	rows.Close()
 	var checked sql.NullString
 	if err := tx.QueryRowContext(ctx, `SELECT MAX(last_checked_at) FROM sources WHERE removed_at IS NULL`).Scan(&checked); err != nil {
 		return c, err

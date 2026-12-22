@@ -42,7 +42,7 @@ var keys = map[string]bool{"owner": true, "topic": true, "lang": true, "from": t
 // IsValues are the values understood after "is:".
 var IsValues = map[string]bool{
 	"safe": true, "updating": true, "held": true, "needs-ok": true, "cant-update": true, "gone": true,
-	"current-only": true, "full-history": true, "unstarred": true,
+	"current-only": true, "full-history": true, "unstarred": true, "unfollowed": true,
 	// Recognised, but nothing has these facts until later phases.
 	"changed": true, "preserved": true, "lfs": true,
 }

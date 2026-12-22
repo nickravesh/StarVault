@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -51,6 +52,42 @@ type fileSource struct {
 	Kind         domain.SourceKind `json:"kind"`
 	Login        string            `json:"login,omitempty"`
 	GitHubUserID int64             `json:"githubUserId,omitempty"`
+	// StoppedAt is set for a profile the user no longer follows, so a
+	// rebuilt index still knows where its repos came from.
+	StoppedAt time.Time `json:"stoppedAt,omitzero"`
+}
+
+// sameSource reports whether two entries are the same source, whatever its
+// login is now.
+func (a fileSource) sameSource(b fileSource) bool {
+	return a.Kind == b.Kind && a.GitHubUserID == b.GitHubUserID
+}
+
+// withSource returns sources with src added, or replacing its older entry.
+func withSource(sources []fileSource, src fileSource) []fileSource {
+	out := slices.Clone(sources)
+	for i, have := range out {
+		if have.sameSource(src) {
+			out[i] = src
+			return out
+		}
+	}
+	return append(out, src)
+}
+
+// recordSource writes a source to vault.json, the vault's own record of
+// what it follows, before the index hears of it: a crash in between leaves
+// a source the next launch adds, never one the vault has forgotten.
+func (v *openVault) recordSource(src fileSource) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	vf := v.file
+	vf.Sources = withSource(vf.Sources, src)
+	if err := writeVaultFile(v.path, vf); err != nil {
+		return err
+	}
+	v.file = vf
+	return nil
 }
 
 // settings is StarVault's own small settings file, in the data folder.
@@ -368,7 +405,7 @@ func (s *Service) OpenVault(ctx context.Context, path string) (VaultInfo, *domai
 
 func hasSource(vf vaultFile, githubUserID int64) bool {
 	for _, fs := range vf.Sources {
-		if fs.GitHubUserID == githubUserID {
+		if fs.Kind == domain.SourceStars && fs.GitHubUserID == githubUserID && fs.StoppedAt.IsZero() {
 			return true
 		}
 	}
@@ -429,17 +466,24 @@ func (s *Service) openAt(ctx context.Context, path string, add *domain.Profile) 
 	// The vault folder is the record of its sources; a fresh index (a new
 	// computer) learns them from vault.json.
 	if add != nil && !hasSource(vf, add.ID) {
-		vf.Sources = append(vf.Sources, fileSource{Kind: domain.SourceStars, Login: add.Login, GitHubUserID: add.ID})
+		vf.Sources = withSource(vf.Sources, fileSource{Kind: domain.SourceStars, Login: add.Login, GitHubUserID: add.ID})
 		if err := writeVaultFile(path, vf); err != nil {
 			db.Close()
 			return fail(domain.Internal(err))
 		}
 	}
 	for _, fs := range vf.Sources {
-		if fs.Kind != domain.SourceStars || fs.GitHubUserID == 0 {
-			continue
+		var err error
+		switch {
+		case fs.Kind == domain.SourceAdded:
+			_, err = db.EnsureAddedSource(ctx, now)
+		case fs.Kind != domain.SourceStars || fs.GitHubUserID == 0:
+		case !fs.StoppedAt.IsZero():
+			err = db.EnsureStoppedSource(ctx, fs.GitHubUserID, fs.Login, fs.StoppedAt)
+		default:
+			_, err = db.EnsureStarSource(ctx, fs.GitHubUserID, fs.Login, now)
 		}
-		if _, err := db.EnsureStarSource(ctx, fs.GitHubUserID, fs.Login, now); err != nil {
+		if err != nil {
 			db.Close()
 			return fail(domain.Internal(err))
 		}

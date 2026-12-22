@@ -40,18 +40,140 @@ func scanSource(sc interface{ Scan(...any) error }) (Source, error) {
 }
 
 // EnsureStarSource records a GitHub user's stars as a source, keyed by the
-// user's numeric id, and keeps its login current.
+// user's numeric id, and keeps its login current. A source that was no
+// longer followed is followed again, and its star list is read from the
+// start, as a new one's is.
 func (db *DB) EnsureStarSource(ctx context.Context, userID int64, login string, now time.Time) (Source, error) {
 	var s Source
 	_, err := db.write(ctx, func(tx *sql.Tx) (bool, error) {
 		var err error
+		if _, err := tx.ExecContext(ctx, `DELETE FROM source_pages WHERE source_id IN
+			(SELECT id FROM sources WHERE github_user_id = ? AND removed_at IS NOT NULL)`, userID); err != nil {
+			return false, err
+		}
 		s, err = scanSource(tx.QueryRowContext(ctx, `
 			INSERT INTO sources (kind, github_user_id, login, created_at) VALUES ('stars', ?, ?, ?)
-			ON CONFLICT (github_user_id) DO UPDATE SET login = excluded.login, removed_at = NULL
+			ON CONFLICT (github_user_id) DO UPDATE SET login = excluded.login, removed_at = NULL,
+				complete_listings = CASE WHEN removed_at IS NULL THEN complete_listings ELSE 0 END,
+				pages = CASE WHEN removed_at IS NULL THEN pages ELSE 0 END
 			RETURNING `+sourceCols, userID, login, ts(now)))
 		return true, err
 	})
 	return s, err
+}
+
+// EnsureStoppedSource records a profile the vault followed until at. An
+// index that already knows when it stopped keeps its own record.
+func (db *DB) EnsureStoppedSource(ctx context.Context, userID int64, login string, at time.Time) error {
+	_, err := db.write(ctx, func(tx *sql.Tx) (bool, error) {
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO sources (kind, github_user_id, login, created_at, removed_at) VALUES ('stars', ?, ?, ?, ?)
+			ON CONFLICT (github_user_id) DO UPDATE SET removed_at = COALESCE(removed_at, excluded.removed_at)`,
+			userID, login, ts(at), ts(at))
+		return true, err
+	})
+	return err
+}
+
+// EnsureAddedSource returns the "Added by you" source, making it if needed.
+func (db *DB) EnsureAddedSource(ctx context.Context, now time.Time) (Source, error) {
+	var s Source
+	_, err := db.write(ctx, func(tx *sql.Tx) (bool, error) {
+		var err error
+		s, err = scanSource(tx.QueryRowContext(ctx, `
+			INSERT INTO sources (kind, login, created_at) VALUES ('added', '', ?)
+			ON CONFLICT (kind) WHERE kind = 'added' DO UPDATE SET removed_at = NULL
+			RETURNING `+sourceCols, ts(now)))
+		return true, err
+	})
+	return s, err
+}
+
+// StopSource stops following a source. Its memberships stay as they were,
+// so its repos can say where they came from ("No longer followed") and
+// following it again picks them up.
+func (db *DB) StopSource(ctx context.Context, id int64, at time.Time) (int64, error) {
+	return db.write(ctx, func(tx *sql.Tx) (bool, error) {
+		res, err := tx.ExecContext(ctx, `UPDATE sources SET removed_at = ? WHERE id = ? AND removed_at IS NULL`, ts(at), id)
+		if err != nil {
+			return false, err
+		}
+		n, _ := res.RowsAffected()
+		return n > 0, nil
+	})
+}
+
+// OnlyFrom lists the repos in the library that no other followed source
+// has, split into those with a copy and those not downloaded yet.
+func (db *DB) OnlyFrom(ctx context.Context, sourceID int64) (kept, pending []int64, err error) {
+	rows, err := db.r.QueryContext(ctx, `
+		SELECT r.id, r.last_updated_at IS NOT NULL FROM memberships m JOIN repos r ON r.id = m.repo_id
+		WHERE m.source_id = ? AND m.left_at IS NULL AND r.removed_at IS NULL AND NOT EXISTS (
+			SELECT 1 FROM memberships o JOIN sources s ON s.id = o.source_id
+			WHERE o.repo_id = r.id AND o.source_id <> m.source_id AND o.left_at IS NULL AND s.removed_at IS NULL)
+		ORDER BY r.id`, sourceID)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var has bool
+		if err := rows.Scan(&id, &has); err != nil {
+			return nil, nil, err
+		}
+		if has {
+			kept = append(kept, id)
+		} else {
+			pending = append(pending, id)
+		}
+	}
+	return kept, pending, rows.Err()
+}
+
+// Forget drops repos that have no copy and no followed source left, as if
+// StarVault had never seen them. Following a source that lists them brings
+// them back, which a removal wouldn't.
+func (db *DB) Forget(ctx context.Context, ids []int64) (int64, error) {
+	return db.write(ctx, func(tx *sql.Tx) (bool, error) {
+		const which = `SELECT r.id FROM repos r WHERE r.id IN (SELECT value FROM json_each(?))
+			AND r.last_updated_at IS NULL AND r.removed_at IS NULL AND NOT EXISTS (
+				SELECT 1 FROM memberships o JOIN sources s ON s.id = o.source_id
+				WHERE o.repo_id = r.id AND o.left_at IS NULL AND s.removed_at IS NULL)`
+		rows, err := tx.QueryContext(ctx, which, jsonIDs(ids))
+		if err != nil {
+			return false, err
+		}
+		found, err := scanIDs(rows)
+		if err != nil || len(found) == 0 {
+			return false, err
+		}
+		list := jsonIDs(found)
+		for _, q := range []string{`DELETE FROM memberships WHERE repo_id IN (SELECT value FROM json_each(?))`,
+			`DELETE FROM operations WHERE repo_id IN (SELECT value FROM json_each(?))`,
+			`DELETE FROM preserved_versions WHERE repo_id IN (SELECT value FROM json_each(?))`,
+			`DELETE FROM repos WHERE id IN (SELECT value FROM json_each(?))`} {
+			if _, err := tx.ExecContext(ctx, q, list); err != nil {
+				return false, err
+			}
+		}
+		return true, nil
+	})
+}
+
+// KnownGitHubIDs says which of these repos the library already has.
+func (db *DB) KnownGitHubIDs(ctx context.Context, githubIDs []int64) (map[int64]bool, error) {
+	rows, err := db.r.QueryContext(ctx, `SELECT github_id FROM repos WHERE removed_at IS NULL
+		AND github_id IN (SELECT value FROM json_each(?))`, jsonIDs(githubIDs))
+	if err != nil {
+		return nil, err
+	}
+	ids, err := scanIDs(rows)
+	out := make(map[int64]bool, len(ids))
+	for _, id := range ids {
+		out[id] = true
+	}
+	return out, err
 }
 
 // Sources lists the vault's current sources.
@@ -184,6 +306,19 @@ type UpsertResult struct {
 	Renamed []Rename
 }
 
+// ErrSourceStopped means a star list's source is no longer followed: a
+// reading that was under way must add nothing.
+var ErrSourceStopped = errors.New("source is no longer followed")
+
+func sourceLive(ctx context.Context, tx *sql.Tx, sourceID int64) error {
+	var live bool
+	err := tx.QueryRowContext(ctx, `SELECT removed_at IS NULL FROM sources WHERE id = ?`, sourceID).Scan(&live)
+	if err == nil && !live {
+		return ErrSourceStopped
+	}
+	return err
+}
+
 // UpsertStars records one page of a source's star list. New repos get their
 // history and hold from the history policy; known repos get their upstream
 // facts refreshed. A repo that's listed is served by GitHub, so it's present
@@ -191,104 +326,134 @@ type UpsertResult struct {
 func (db *DB) UpsertStars(ctx context.Context, sourceID int64, repos []domain.UpstreamRepo, now time.Time) (UpsertResult, int64, error) {
 	var res UpsertResult
 	rev, err := db.write(ctx, func(tx *sql.Tx) (bool, error) {
+		if err := sourceLive(ctx, tx, sourceID); err != nil {
+			return false, err
+		}
 		for _, u := range repos {
-			var (
-				id                         int64
-				oldName, upstream, prevNam string
-				folder                     sql.NullString
-				known                      = true
-			)
-			err := tx.QueryRowContext(ctx, `SELECT id, full_name, upstream, folder, previous_name FROM repos WHERE github_id = ?`, u.ID).
-				Scan(&id, &oldName, &upstream, &folder, &prevNam)
-			if errors.Is(err, sql.ErrNoRows) {
-				known = false
-			} else if err != nil {
-				return false, err
-			}
-			pol := domain.ClassifyHistory(u.SizeKB)
-			topics := u.Topics
-			if topics == nil {
-				topics = []string{}
-			}
-			tj, _ := json.Marshal(topics)
-			renamed := known && oldName != u.FullName
-			prev := prevNam
-			if renamed && folder.Valid && prev == "" {
-				prev = oldName // the folder still has the old name until the user moves it
-			}
-			if renamed && prev == u.FullName {
-				prev = "" // renamed back to the folder's name
-			}
-			back := known && (upstream == string(domain.UpstreamGone) || upstream == string(domain.UpstreamBlocked))
-			var newID int64
-			err = tx.QueryRowContext(ctx, `
-				INSERT INTO repos (github_id, full_name, history, hold, upstream, upstream_size_kb, upstream_pushed_at,
-					default_branch, description, topics_json, language, stars, archived, fork, first_seen_at)
-				VALUES (?, ?, ?, ?, 'present', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-				ON CONFLICT (github_id) DO UPDATE SET
-					full_name = excluded.full_name, upstream = 'present', upstream_size_kb = excluded.upstream_size_kb,
-					upstream_pushed_at = excluded.upstream_pushed_at, default_branch = excluded.default_branch,
-					description = excluded.description, topics_json = excluded.topics_json, language = excluded.language,
-					stars = excluded.stars, archived = excluded.archived, fork = excluded.fork, previous_name = ?,
-					gone_reason = '', gone_at = NULL, gone_suspect_since = NULL,
-					gone_check_at = CASE WHEN repos.gone_check_reason = 'git' THEN repos.gone_check_at ELSE NULL END,
-					gone_check_reason = CASE WHEN repos.gone_check_reason = 'git' THEN 'git' ELSE '' END
-				WHERE repos.full_name IS NOT excluded.full_name OR repos.upstream IS NOT 'present'
-					OR repos.upstream_size_kb IS NOT excluded.upstream_size_kb OR repos.upstream_pushed_at IS NOT excluded.upstream_pushed_at
-					OR repos.default_branch IS NOT excluded.default_branch OR repos.description IS NOT excluded.description
-					OR repos.topics_json IS NOT excluded.topics_json OR repos.language IS NOT excluded.language
-					OR repos.stars IS NOT excluded.stars OR repos.archived IS NOT excluded.archived OR repos.fork IS NOT excluded.fork
-					OR (repos.gone_check_reason IN ('absent', 'gone'))
-				RETURNING id`,
-				u.ID, u.FullName, string(pol.History), string(pol.Hold), u.SizeKB, ts(u.PushedAt),
-				u.DefaultBranch, u.Description, string(tj), u.Language, u.Stars, u.Archived, u.Fork, ts(now), prev).Scan(&newID)
-			switch {
-			case errors.Is(err, sql.ErrNoRows):
-				// Nothing visible changed.
-			case err != nil:
-				return false, err
-			default:
-				id = newID
-				res.Changed = append(res.Changed, id)
-			}
-			if !known {
-				res.New = append(res.New, id)
-			}
-			if renamed {
-				res.Renamed = append(res.Renamed, Rename{RepoID: id, From: oldName, To: u.FullName})
-			}
-			if back {
-				res.Back = append(res.Back, id)
-			}
-			var wasLeft sql.NullString
-			var hadMembership bool
-			err = tx.QueryRowContext(ctx, `SELECT left_at FROM memberships WHERE source_id = ? AND repo_id = ?`, sourceID, id).Scan(&wasLeft)
-			switch {
-			case errors.Is(err, sql.ErrNoRows):
-			case err != nil:
-				return false, err
-			default:
-				hadMembership = true
-			}
-			r, err := tx.ExecContext(ctx, `
-				INSERT INTO memberships (source_id, repo_id, starred_at) VALUES (?, ?, ?)
-				ON CONFLICT (source_id, repo_id) DO UPDATE SET starred_at = excluded.starred_at, left_at = NULL, absent_listings = 0
-				WHERE memberships.left_at IS NOT NULL OR memberships.starred_at IS NOT excluded.starred_at
-					OR memberships.absent_listings <> 0`,
-				sourceID, id, ts(u.StarredAt))
+			up, err := upsertRepo(ctx, tx, u, now)
 			if err != nil {
 				return false, err
 			}
-			if hadMembership && wasLeft.Valid {
-				res.Restarred = append(res.Restarred, id)
+			joined, again, err := join(ctx, tx, sourceID, up.id, u.StarredAt)
+			if err != nil {
+				return false, err
 			}
-			if n, _ := r.RowsAffected(); n > 0 && (len(res.Changed) == 0 || res.Changed[len(res.Changed)-1] != id) {
-				res.Changed = append(res.Changed, id)
+			if up.changed || joined {
+				res.Changed = append(res.Changed, up.id)
+			}
+			if !up.known {
+				res.New = append(res.New, up.id)
+			}
+			if up.renamed != nil {
+				res.Renamed = append(res.Renamed, *up.renamed)
+			}
+			if up.back {
+				res.Back = append(res.Back, up.id)
+			}
+			if again {
+				res.Restarred = append(res.Restarred, up.id)
 			}
 		}
 		return len(res.Changed) > 0, nil
 	})
 	return res, rev, err
+}
+
+// upserted says what recording GitHub's facts about a repo changed.
+type upserted struct {
+	id             int64
+	known, changed bool
+	back           bool // it was gone, and GitHub serves it again
+	renamed        *Rename
+}
+
+// upsertRepo records what GitHub says about one repo it serves: a new repo
+// gets its history and hold from the history policy, a known one keeps them
+// and gets fresh facts.
+func upsertRepo(ctx context.Context, tx *sql.Tx, u domain.UpstreamRepo, now time.Time) (upserted, error) {
+	var (
+		up                         = upserted{known: true}
+		oldName, upstream, prevNam string
+		folder                     sql.NullString
+	)
+	err := tx.QueryRowContext(ctx, `SELECT id, full_name, upstream, folder, previous_name FROM repos WHERE github_id = ?`, u.ID).
+		Scan(&up.id, &oldName, &upstream, &folder, &prevNam)
+	if errors.Is(err, sql.ErrNoRows) {
+		up.known = false
+	} else if err != nil {
+		return up, err
+	}
+	pol := domain.ClassifyHistory(u.SizeKB)
+	topics := u.Topics
+	if topics == nil {
+		topics = []string{}
+	}
+	tj, _ := json.Marshal(topics)
+	renamed := up.known && oldName != u.FullName
+	prev := prevNam
+	if renamed && folder.Valid && prev == "" {
+		prev = oldName // the folder still has the old name until the user moves it
+	}
+	if renamed && prev == u.FullName {
+		prev = "" // renamed back to the folder's name
+	}
+	up.back = up.known && (upstream == string(domain.UpstreamGone) || upstream == string(domain.UpstreamBlocked))
+	var newID int64
+	err = tx.QueryRowContext(ctx, `
+		INSERT INTO repos (github_id, full_name, history, hold, upstream, upstream_size_kb, upstream_pushed_at,
+			default_branch, description, topics_json, language, stars, archived, fork, first_seen_at)
+		VALUES (?, ?, ?, ?, 'present', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (github_id) DO UPDATE SET
+			full_name = excluded.full_name, upstream = 'present', upstream_size_kb = excluded.upstream_size_kb,
+			upstream_pushed_at = excluded.upstream_pushed_at, default_branch = excluded.default_branch,
+			description = excluded.description, topics_json = excluded.topics_json, language = excluded.language,
+			stars = excluded.stars, archived = excluded.archived, fork = excluded.fork, previous_name = ?,
+			gone_reason = '', gone_at = NULL, gone_suspect_since = NULL,
+			gone_check_at = CASE WHEN repos.gone_check_reason = 'git' THEN repos.gone_check_at ELSE NULL END,
+			gone_check_reason = CASE WHEN repos.gone_check_reason = 'git' THEN 'git' ELSE '' END
+		WHERE repos.full_name IS NOT excluded.full_name OR repos.upstream IS NOT 'present'
+			OR repos.upstream_size_kb IS NOT excluded.upstream_size_kb OR repos.upstream_pushed_at IS NOT excluded.upstream_pushed_at
+			OR repos.default_branch IS NOT excluded.default_branch OR repos.description IS NOT excluded.description
+			OR repos.topics_json IS NOT excluded.topics_json OR repos.language IS NOT excluded.language
+			OR repos.stars IS NOT excluded.stars OR repos.archived IS NOT excluded.archived OR repos.fork IS NOT excluded.fork
+			OR (repos.gone_check_reason IN ('absent', 'gone'))
+		RETURNING id`,
+		u.ID, u.FullName, string(pol.History), string(pol.Hold), u.SizeKB, ts(u.PushedAt),
+		u.DefaultBranch, u.Description, string(tj), u.Language, u.Stars, u.Archived, u.Fork, ts(now), prev).Scan(&newID)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		// Nothing visible changed.
+	case err != nil:
+		return up, err
+	default:
+		up.id, up.changed = newID, true
+	}
+	if renamed {
+		up.renamed = &Rename{RepoID: up.id, From: oldName, To: u.FullName}
+	}
+	return up, nil
+}
+
+// join makes a repo a member of a source, since at. It reports whether that
+// changed anything, and whether the repo came back after leaving it.
+func join(ctx context.Context, tx *sql.Tx, sourceID, repoID int64, at time.Time) (changed, again bool, err error) {
+	var left sql.NullString
+	err = tx.QueryRowContext(ctx, `SELECT left_at FROM memberships WHERE source_id = ? AND repo_id = ?`, sourceID, repoID).Scan(&left)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, false, err
+	}
+	again = err == nil && left.Valid
+	r, err := tx.ExecContext(ctx, `
+		INSERT INTO memberships (source_id, repo_id, starred_at) VALUES (?, ?, ?)
+		ON CONFLICT (source_id, repo_id) DO UPDATE SET starred_at = excluded.starred_at, left_at = NULL, absent_listings = 0
+		WHERE memberships.left_at IS NOT NULL OR memberships.starred_at IS NOT excluded.starred_at
+			OR memberships.absent_listings <> 0`,
+		sourceID, repoID, ts(at))
+	if err != nil {
+		return false, false, err
+	}
+	n, _ := r.RowsAffected()
+	return n > 0, again, nil
 }
 
 // ListingOutcome says what a complete star listing changed.
@@ -315,6 +480,9 @@ func (db *DB) ApplyCompleteListing(ctx context.Context, sourceID int64, seen []i
 	}
 	seenJSON, _ := json.Marshal(seen)
 	rev, err := db.write(ctx, func(tx *sql.Tx) (bool, error) {
+		if err := sourceLive(ctx, tx, sourceID); err != nil {
+			return false, err
+		}
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM memberships WHERE source_id = ? AND left_at IS NULL`, sourceID).Scan(&out.Members); err != nil {
 			return false, err
 		}

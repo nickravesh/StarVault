@@ -87,7 +87,10 @@ type UpstreamRepo struct {
 // Star is one source's star on a repo, as a copy's sidecar records it, so
 // a rebuilt index knows who starred what (system design §3.3).
 type Star struct {
-	Login     string    `json:"login"`
+	Login string `json:"login"`
+	// Added is set, with no login, for a repo the user added by hand;
+	// StarredAt is when.
+	Added     bool      `json:"added,omitempty"`
 	StarredAt time.Time `json:"starredAt,omitzero"`
 	// LeftAt is set once the repo is no longer starred there.
 	LeftAt time.Time `json:"leftAt,omitzero"`

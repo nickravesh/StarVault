@@ -86,10 +86,11 @@ func (db *DB) AfterImport(ctx context.Context) error {
 // Star is one source's star on a repo, as a sidecar records it.
 type Star = domain.Star
 
-// StarsOf returns the stars of a repo, for its sidecar.
+// StarsOf returns the stars of a repo, for its sidecar, including those of
+// profiles no longer followed.
 func (db *DB) StarsOf(ctx context.Context, repoID int64) ([]Star, error) {
-	rows, err := db.r.QueryContext(ctx, `SELECT s.login, m.starred_at, m.left_at FROM memberships m
-		JOIN sources s ON s.id = m.source_id WHERE m.repo_id = ? AND s.removed_at IS NULL ORDER BY s.id`, repoID)
+	rows, err := db.r.QueryContext(ctx, `SELECT s.login, s.kind = 'added', m.starred_at, m.left_at FROM memberships m
+		JOIN sources s ON s.id = m.source_id WHERE m.repo_id = ? ORDER BY s.id`, repoID)
 	if err != nil {
 		return nil, err
 	}
@@ -98,7 +99,7 @@ func (db *DB) StarsOf(ctx context.Context, repoID int64) ([]Star, error) {
 	for rows.Next() {
 		var st Star
 		var at, left sql.NullString
-		if err := rows.Scan(&st.Login, &at, &left); err != nil {
+		if err := rows.Scan(&st.Login, &st.Added, &at, &left); err != nil {
 			return nil, err
 		}
 		st.StarredAt, st.LeftAt = parseTS(at), parseTS(left)
@@ -207,8 +208,8 @@ func (db *DB) Adopt(ctx context.Context, f FoundCopy, now time.Time) (added, cha
 				left = ts(st.LeftAt)
 			}
 			res, err := tx.ExecContext(ctx, `INSERT INTO memberships (source_id, repo_id, starred_at, left_at)
-				SELECT id, ?, ?, ? FROM sources WHERE login = ? COLLATE NOCASE AND removed_at IS NULL
-				ON CONFLICT (source_id, repo_id) DO NOTHING`, id, ts(st.StarredAt), left, st.Login)
+				SELECT id, ?, ?, ? FROM sources WHERE login = ? COLLATE NOCASE AND kind = CASE WHEN ? THEN 'added' ELSE 'stars' END
+				ON CONFLICT (source_id, repo_id) DO NOTHING`, id, ts(st.StarredAt), left, st.Login, st.Added)
 			if err != nil {
 				return false, err
 			}

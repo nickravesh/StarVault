@@ -670,16 +670,36 @@ Phase 2 (the living vault) built §3.2, §3.6 (updates), §3.7 (the runaway guar
 |---|---|---|
 | Promotion after a failed fetch (§3.6) | Promote whatever fetch's exit code was | Promote only after a fetch that succeeded. A fetch that failed early leaves `incoming` stale or empty, which would read as deleted branches. Nothing is lost: the authoritative refs stay put, and the next update tries again. |
 | How often the reconciler runs (§3.2) | Every minute | Every 30 s (`Recheck`), so a finished retry or a due check doesn't wait a minute. A pass that finds nothing due costs only index reads. |
-| Wake events (§3.2) | Network, drive and wake events | Wake is detected without an OS hook: the wall clock jumps against the monotonic clock. Waking clears an offline pause and runs the hourly star check at once. There's no network-change hook yet: an offline pause is retried on its own schedule. Drive events come with the drive-missing state (phase 3). |
+| Wake events (§3.2) | Network, drive and wake events | Wake is detected without an OS hook: the wall clock jumps against the monotonic clock. Waking clears an offline pause and runs the hourly star check at once. There's no network-change hook yet: an offline pause is retried on its own schedule. A missing drive is noticed by looking, not by an OS event (§12). |
 | The circuit breaker (§3.2, rule 3) | More than 5% of a source's memberships, or more than 50 repos | The same, but only when **at least 5** repos vanish at once (`BreakerMinAbsent`). Without that floor, unstarring one repo from a list of 15 would look suspect, and small lists could never shrink. |
 | Git "not found" (§3.2, G8) | A "not found" or authentication failure on a repo that was public triggers the disappearance check | Every git "not found" or authentication failure schedules the check. Until private repos arrive (later), every repo StarVault keeps was public. |
 | Update now while paused | Not specified | Update now resumes updates first, then updates. Asking for an update is a clear sign the user wants updates. |
 | "Until tomorrow" (spec §1) | Not specified | Until local midnight. |
 | Counting downloads | Not specified | The summary line and the tray say "downloading" only for repos with **no copy yet** (`Counts.ToDownload`). Routine updates make kept repos *Updating* for a moment, and the line shouldn't flicker into a download state every time. |
 | App menu | Not specified | StarVault sets its own menu: the default Wails menu binds ⌘R to Reload, which would swallow Update now. The Repo menu has Update Now (⌘R), Update Everything Now (⇧⌘R), Pause Updates ▸ and Resume Updates. View has Activity (⌘Y). Settings is ⌘,. |
-| Settings (spec §1) | A Settings window with every section | A dialog with only the Behaviour section: keep updating with the window closed, start at login, notifications. The rest arrives with the features it controls (phases 3 and 4). |
+| Settings (spec §1) | A Settings window with every section | A dialog with only the Behaviour section: keep updating with the window closed, start at login, notifications. The rest arrives with the features it controls (phase 3 added Vault; phase 4 adds the others). |
 | Context menu (spec §1) | Update now is also in the library's context menu | Not built yet: it arrives with bulk actions (phase 4). |
-| Battery and metered networks (§3.8) | Defer downloads over 100 MB | Not built yet: phase 3, with the rest of "big and safe". |
+| Battery and metered networks (§3.8) | Defer downloads over 100 MB | Not built yet: phase 5, with the real-machine checks it needs (owner decision, 2026-12-21). |
 | Manual repos and GraphQL (§3.8) | Checked by id in batches | Not built yet: manual repos and the token are phase 4. |
 
 **Development-only overrides** used to test all of this are compiled out of release builds; [configuration.md](../configuration.md) lists them. The important one is `STARVAULT_TIMESCALE`, which makes hours pass in minutes for the self-test and the soak.
+
+## 12. Where phase 3 differs from this design
+
+Phase 3 (big and safe) built the rest of §3.3, §3.6 (maintenance), §3.7 and §3.9, the missing-drive state from §4 and the folder warning from §5.2. As in §11, these are the places where the code chose differently, or settled something the text left open.
+
+| Topic | This design | What phase 3 does, and why |
+|---|---|---|
+| Moving within one volume (§3.9) | Copy and verify every time | One rename of the whole folder. It can't half-succeed, needs no space, and takes no time. Other volumes copy and verify as designed. |
+| Changes made while the vault moves (§3.9) | Not specified | Repos stay usable during the copy, so what each original looked like is recorded. A repo that changed is copied again before the commit, and anything that changed after that stays in the old folder and is named in Activity. Without this, deleting the old folder would delete the user's work. |
+| Cancelling a move (§3.9) | A cancelled move resumes from the last verified repo | An **interrupted** move resumes. **Cancel** ends the move and deletes what it copied, so no half vault is left on the other drive. |
+| `git worktree repair` after a move (§3.9, K10) | Run for opened preserved versions | Not needed yet: StarVault opens no preserved versions until phase 4. |
+| Repair (§3.6) | Refetch into the copy | Fetch into a clean scratch repository, then move the pack in. git refuses to refetch over a damaged object it already holds. The old packs go only when a repack has read every object from the new ones. |
+| Damage that can't be repaired (§3.6) | A `git.damaged` problem | A `damaged` count of its own, shown as Can't update. The problem columns are cleared by an update that succeeds, and an update doesn't repair older history. |
+| Checks and repacks (§3.6) | Routine work, class 4 | Class 4, but in memory only and one at a time, when nothing else runs. They don't count as operations, so the repo doesn't flicker to Updating, and anything else that wants the repo stops them. |
+| Verify Vault Now | Not specified | A full check of every copy, using all slots but one. It waits while updates are paused. |
+| Get full history (§3.6) | Deepen in steps, a year at a time | One `fetch --unshallow`, run as an update. An interrupted upgrade starts over and changes nothing. |
+| Empty removed (§3.9) | Doesn't say what happens to irreplaceable repos | It skips them, and the window says how many it kept. Each needs its own Delete permanently. |
+| Drive events (§3.2) | An OS event when a drive comes or goes | The reconciler checks for this vault's `vault.json` on every pass, and every 5 s while it's missing. That works the same on every system, and also catches a folder that was renamed or replaced. |
+| The vault lock (§3.9) | An OS lock, or a stale-lock rule | Both: the OS lock decides on one computer, and another computer's heartbeat is honoured for 5 minutes even if the OS lock is free, because network filesystems don't always pass locks on. |
+| Space limit and allowed repos (§3.7) | Not specified | Allowing one repo takes it past the limit without changing the limit. |

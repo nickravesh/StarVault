@@ -1,12 +1,12 @@
 # Configuration
 
-> Verified against commit `1e733d8` (branch `phase-2-living-vault`) on 2026-12-17.
+> Verified against commit `d2ddda2` (branch `phase-3-big-and-safe`) on 2026-12-21.
 
-What the user can change is in **Settings** (⌘,), which so far has only the Behaviour section, plus **Pause updates**. Everything else is a handful of environment variables, StarVault's own small files, and constants in the code. A GitHub token, the editor and the size thresholds are fixed for now ([what isn't built yet](gotchas.md#what-isnt-built-yet)).
+What the user can change is in **Settings** (⌘,), which has the Behaviour and Vault sections, plus **Pause updates**. Everything else is a handful of environment variables, StarVault's own small files, and constants in the code. A GitHub token, the editor and the size thresholds are fixed for now ([what isn't built yet](gotchas.md#what-isnt-built-yet)).
 
 ## Settings the user can change
 
-All are saved in `<data>/settings.json` ([data-model.md](data-model.md#starvaults-data-folder)).
+The first four are saved in `<data>/settings.json` ([data-model.md](data-model.md#starvaults-data-folder)). The space limit belongs to the vault, so it's in `vault.json`.
 
 | Setting | Where | Default |
 |---|---|---|
@@ -14,6 +14,7 @@ All are saved in `<data>/settings.json` ([data-model.md](data-model.md#starvault
 | Start StarVault when I log in (`startAtLogin`) | The first-close sheet ("Also start StarVault when I log in"), then Settings | Ticked on the sheet |
 | Notifications (`notifications`) | Settings | On |
 | Pause updates (`pausedUntil`) | The tray, the Repo menu, the pop-up beside the summary line | Not paused |
+| Space limit (`spaceLimitBytes` in `vault.json`) | The welcome screen (**Set a space limit…**, offered when the estimate is over a quarter of the free space), then Settings → Vault | None |
 
 ## Environment variables
 
@@ -35,25 +36,29 @@ These exist only in development builds, the ones compiled **without** `-tags pro
 
 | Variable | Effect | Where |
 |---|---|---|
-| `STARVAULT_GITHUB_API` | The GitHub API base URL instead of `https://api.github.com`, e.g. the fake GitHub's `http://127.0.0.1:<port>` | `overrides_dev.go:34`, `vaultservice.go:54`, `core/github/client.go:63` |
-| `STARVAULT_GIT_BASE` | The clone base instead of `https://github.com/`. Repos are cloned and fetched from `<base><owner>/<repo>.git`. Setting it also allows `file://` URLs, so it can point at local fixtures. | `overrides_dev.go:121`, `core/gitengine/dev.go:12`, `core/gitengine/engine.go:76`, `core/gitengine/engine.go:162` |
-| `STARVAULT_DISK_MARGIN` | A fixed disk margin instead of max(10 GB, 5%) capped at 50 GB. Accepts `1GB`, `500MB`, `2 TB` or a plain byte count; units are binary (`KB` = 1,024 bytes) and the value must be positive. **A bad value stops the app at startup** with `log.Fatalf`. | `overrides_dev.go:35`, `overrides_dev.go:104`, `core/diskguard/diskguard.go:50` |
-| `STARVAULT_TIMESCALE` | Makes time pass faster for the schedules: `60` turns the hourly star check into a minute and the daily check into 24 minutes. It divides `ListEvery`, `CheckEvery`, `CheckJitter`, the gone confirmation and daily probe, and the AIMD step; the reconciler's recheck becomes 30 s ÷ scale, at least 200 ms. A number of at least 1; anything else stops the app at startup. Retry backoff isn't scaled. | `overrides_dev.go:42`, `overrides_dev.go:62` |
-| `STARVAULT_VAULT_DIR` | The vault folder the welcome screen offers instead of `~/StarVault`, so trying the app never creates a folder in your home | `overrides_dev.go:59`, `vaultservice.go:116` |
-| `STARVAULT_AUTOSTART` | `1` lets a development build really register itself to start at login. Without it, turning start at login on only logs *development build: start at login not registered*, so test runs don't leave login items behind. | `overrides_dev.go:79` |
+| `STARVAULT_GITHUB_API` | The GitHub API base URL instead of `https://api.github.com`, e.g. the fake GitHub's `http://127.0.0.1:<port>` | `overrides_dev.go:41`, `vaultservice.go:54`, `core/github/client.go:63` |
+| `STARVAULT_GIT_BASE` | The clone base instead of `https://github.com/`. Repos are cloned and fetched from `<base><owner>/<repo>.git`. Setting it also allows `file://` URLs, so it can point at local fixtures. | `overrides_dev.go:145`, `core/gitengine/dev.go:12`, `core/gitengine/engine.go:76`, `core/gitengine/engine.go:162` |
+| `STARVAULT_DISK_MARGIN` | A fixed disk margin instead of max(10 GB, 5%) capped at 50 GB. Accepts `1GB`, `500MB`, `2 TB` or a plain byte count; units are binary (`KB` = 1,024 bytes) and the value must be positive. **A bad value stops the app at startup** with `log.Fatalf`. | `overrides_dev.go:42`, `overrides_dev.go:128`, `core/diskguard/diskguard.go:50` |
+| `STARVAULT_DISK_EXTRA` | Adds this much to the disk's real free space, in the same format, so a small disk can allow the fake "20 GB" repo. A bad value stops the app at startup. | `overrides_dev.go:49` |
+| `STARVAULT_MOVE_COPY` | `1` makes Move vault copy and verify even on the same volume, where it would otherwise be one rename, so the self-test covers the copy | `overrides_dev.go:63`, `core/vault/move.go` |
+| `STARVAULT_TIMESCALE` | Makes time pass faster for the schedules: `60` turns the hourly star check into a minute and the daily check into 24 minutes. It divides `ListEvery`, `CheckEvery`, `CheckJitter`, the gone confirmation and daily probe, and the AIMD step; the reconciler's recheck becomes 30 s ÷ scale, at least 200 ms. A number of at least 1; anything else stops the app at startup. Retry backoff isn't scaled. | `overrides_dev.go:56`, `overrides_dev.go:78` |
+| `STARVAULT_VAULT_DIR` | The vault folder the welcome screen offers instead of `~/StarVault`, so trying the app never creates a folder in your home | `overrides_dev.go:74`, `vaultservice.go:116` |
+| `STARVAULT_AUTOSTART` | `1` lets a development build really register itself to start at login. Without it, turning start at login on only logs *development build: start at login not registered*, so test runs don't leave login items behind. | `overrides_dev.go:98` |
 
-The self-test reads more (`selftest_dev.go:68`, `selftest_living_dev.go:39`). It also needs `STARVAULT_DATA_DIR`, and refuses to start without it, so it never touches real data:
+The self-test reads more (`selftest_dev.go:71`, `selftest_living_dev.go:39`). It also needs `STARVAULT_DATA_DIR`, and refuses to start without it, so it never touches real data:
 
 | Variable | Effect |
 |---|---|
 | `STARVAULT_SELFTEST` | Turns the self-test on and names its results file. In the real window it types the username, presses Start, waits for the first Safe repo and presses Return, then writes `<name>.json` and `<name>.md` and quits. It exits 1 if a step fails or is over budget. Open is recorded, not performed. |
 | `STARVAULT_SELFTEST_VAULT` | The vault folder the welcome screen offers. Required. |
 | `STARVAULT_SELFTEST_LOGIN` | The username to type. Default `maya-dev`, the fake GitHub's user. |
-| `STARVAULT_FAKE_CONTROL` | The fake GitHub's control URL, printed by `tools/fakegithub`. With it **and** `STARVAULT_TIMESCALE`, the self-test goes on to the living vault: it changes repos upstream through the control URL and checks the app notices and keeps everything, then drives Activity and Switch to GitHub's version in the window ([development.md](development.md#verifying-a-change)). |
+| `STARVAULT_FAKE_CONTROL` | The fake GitHub's control URL, printed by `tools/fakegithub`. With it **and** `STARVAULT_TIMESCALE`, the self-test goes on to the living vault: it changes repos upstream through the control URL and checks the app notices and keeps everything, then drives Activity and Switch to GitHub's version in the window. If that passes, it goes on to big and safe ([development.md](development.md#verifying-a-change)). |
 
-When any of them is set, the app logs `development overrides: GitHub API …, git base …, disk margin … bytes, timescale …` (`overrides_dev.go:50`). Development builds also fall back to the git on your `PATH`, and say so on stderr (`core/gitengine/engine.go:325`, `core/gitengine/dev.go:7`).
+When any of them is set, the app logs `development overrides: GitHub API …, git base …, disk margin … bytes, timescale …` (`overrides_dev.go:65`). Development builds also fall back to the git on your `PATH`, and say so on stderr (`core/gitengine/engine.go:325`, `core/gitengine/dev.go:7`).
 
 `tools/fakegithub` prints `STARVAULT_GITHUB_API`, `STARVAULT_GIT_BASE` and `STARVAULT_FAKE_CONTROL` ([development.md](development.md#running-against-the-fake-github)).
+
+One variable belongs to the tests: `STARVAULT_TEST_TRASH=1` lets `TestTrash` put a folder in the **real** system Trash (`core/platform/trash_test.go:12`). Only CI sets it, so test runs never fill your Trash.
 
 ### Build and dev-server variables
 
@@ -66,9 +71,10 @@ When any of them is set, the app logs `development overrides: GitHub API …, gi
 
 | File | Contents | Notes |
 |---|---|---|
-| `<data>/settings.json` | `lastVault`, `keepRunning`, `startAtLogin`, `notifications`, `pausedUntil` | Rewritten on every create and open and on every change of a setting. Deleting it brings back the welcome screen and the first-close sheet (**Inferred** from `core/vault/create.go:279`). |
+| `<data>/settings.json` | `lastVault`, `lastVaultId`, `keepRunning`, `startAtLogin`, `notifications`, `pausedUntil` | Rewritten on every create and open and on every change of a setting. Deleting it brings back the welcome screen and the first-close sheet (**Inferred** from `core/vault/create.go:342`). |
 | `<data>/git/config` | `[safe] directory = "<vault>/*"` for the open vault | Rewritten whenever a vault opens, so hand edits are lost (`core/gitengine/engine.go:66`) |
-| `<vault>/.starvault/vault.json` | Format, id, creation time, sources, thresholds | See [data-model.md](data-model.md#the-vault-folder). The thresholds are recorded but not read back. |
+| `<vault>/.starvault/vault.json` | Format, id, creation time, sources, thresholds, space limit, last computer to use it, where it moved to | See [data-model.md](data-model.md#the-vault-folder). The thresholds are recorded but not read back. |
+| `<vault>/.starvault/index-snapshot.db`, `<vault>/.starvault/lock` | A copy of the index, written daily and on quit; which computer has the vault open | See [data-model.md](data-model.md#the-vault-folder) |
 | `<vault>/<owner>/<repo>/.git/starvault/meta.json` | The sidecar | See [data-model.md](data-model.md#the-vault-folder) |
 
 The prototype's `~/.starvault/config.json` is never read by this code.
@@ -99,6 +105,14 @@ Every number that depends on an untested assumption lives in `core/domain/tuning
 | `BreakerMinAbsent`, `BreakerPercent`, `BreakerMaxAbsent` | 5, 5%, 50 | The listing circuit breaker | G2, G3 |
 | `ListingReserve` | 5 | API requests kept back from star checks for probes and lookups | G5 |
 | `RunawayMinBytes`, `RunawayWindow` | 1 GiB, 24 h | The runaway guard: preserved versions growing by more than max(1 GiB, the repo's size) in 24 h hold the repo | — |
+| `OversizeFactor`, `OversizeMinBytes` | 4.0, 1 GiB | A download whose files are more than this many times the estimate (and more than the floor) stops and waits for an OK | S3 |
+| `SpaceLimitOfferFraction` | 0.25 | The welcome screen offers a space limit when the estimate is over this share of free space | — |
+| `DiskWatchEvery` | 2 s | How often free space is checked while an operation runs | — |
+| `SnapshotEvery` | 24 h | How often the vault's copy of the index is written, besides on quit | — |
+| `RemovedKeep` | 30 days | How long an ordinary removed repo stays in Removed before it goes to the system Trash | — |
+| `VerifyEvery`, `VerifyFullEvery`, `RepackEvery` | 30, 90 and 7 days, each ±10% | The connectivity check, the full check and the repack of each copy | — |
+| `LockStaleAfter`, `LockRetry` | 5 min, 1 min | When another computer's lock heartbeat (written every 30 s) counts as abandoned, and how often a vault in use elsewhere is tried again | — |
+| `MissingPoll` | 5 s | How often a missing vault is looked for | — |
 | `RetryBackoff` | 1 min, 5 min, 15 min, 1 h, 3 h, 6 h | Waits after failures in a row, ±10%; after `CantUpdateAfter`, daily | — |
 | `StarsPerPage` | 100 | Star list page size, GitHub's maximum | G2 |
 | `TokenOfferStars` | 1,500 | When to offer a token. Unused before phase 4. | G5 |
@@ -111,16 +125,16 @@ These live next to the code that uses them:
 
 | Value | Where |
 |---|---|
-| Reconciler recheck: 30 s. Change-event coalescing: 100 ms. Notifications combined within 2 s. | `core/vault/service.go:128`, `:129`, `:135` |
+| Reconciler recheck: 30 s. Change-event coalescing: 100 ms. Notifications combined within 2 s. | `core/vault/service.go:164`, `:165`, `:174` |
 | At most 2 gone probes at once | `core/vault/probes.go:13` |
-| Smallest disk reservation: 1 MiB | `core/vault/reconcile.go:246` |
+| Smallest disk reservation: 1 MiB | `core/vault/reconcile.go:311` |
 | Tray refresh: on change (200 ms debounce) and every minute | `shell.go:168` |
 | Profile cache: 10 min. HTTP timeout: 30 s. API version header: `2022-11-28`. User-Agent: `StarVault/0.2.0`. | `core/github/client.go`; `vaultservice.go:21` |
 | Oldest accepted git: 2.40.0 | `core/gitengine/engine.go:27` |
 | git gives up on a transfer slower than 1,000 bytes/s for 60 s | `core/gitengine/engine.go:129` |
 | Library page: 200 rows by default, at most 1,000 | `core/index/read.go:77` |
-| Index: up to 4 reader connections, 10 s busy timeout | `core/index/db.go:40`, `:55` |
+| Index: up to 4 reader connections, 10 s busy timeout | `core/index/db.go:41`, `:66` |
 | Window: 1100 × 720, at least 760 × 480. Single-instance id: `com.starvault.app`. | `main.go:48`, `main.go:35` |
 | Username lookup waits for a 600 ms pause in typing | `frontend/src/lib/Welcome.svelte:69` |
-| Library rows: 28 px, fetched in blocks of 100 | `frontend/src/lib/RepoList.svelte:27` |
+| Library rows: 28 px, fetched in blocks of 100 | `frontend/src/lib/RepoList.svelte:29` |
 | Relative times refresh every 30 s | `frontend/src/lib/clock.svelte.ts:5` |

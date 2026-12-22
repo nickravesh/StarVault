@@ -4,13 +4,15 @@ A desktop app that keeps a copy of every GitHub repo you've starred on your own 
 
 No account is needed. StarVault reads public information from GitHub and sends nothing anywhere else.
 
-> **Status: phase 1 of the redesign ("the first minute").** Type a username, your stars stream into a library, the smallest repos download first and turn **Safe**, and Return opens one in your editor. Background updates, the tray, preserved versions and packaging come in phases 2–5 ([roadmap](docs/redesign/04-roadmap.md)). The earlier prototype is on `master`.
+> **Status: phases 1 to 3 of the redesign.** Type a username, your stars stream into a library, and the smallest repos download first and turn **Safe**. From then on StarVault keeps them current from the tray and preserves what upstream rewrites or deletes. Big repos wait for your OK, removed ones can be restored, and the vault can move to another drive. More than one profile, a GitHub token, a CLI and packaging come in phases 4 and 5 ([roadmap](docs/redesign/04-roadmap.md)).
 
 ## How it behaves
 
 - **Every repo is an ordinary git folder** at `<vault>/<owner>/<repo>`, which works with any git tool. StarVault's own data for a repo lives in `.git/starvault/`.
 - **Full history** for repos up to 1 GB. Repos of 1–8 GB are kept as **current version only** (today's files, without past commits), and StarVault says so wherever it matters. Bigger repos wait for your OK.
 - **Your disk comes first.** StarVault keeps at least 10 GB or 5% of the disk free (whichever is larger, never more than 50 GB), and pauses rather than cut into that.
+- **Nothing is lost by accident.** A rewritten or deleted branch is preserved, a removed repo waits 30 days in Removed, and removing what may be the only copy asks first.
+- **The vault is yours to move.** Move it to another drive, unplug the drive, or open it on another computer. Only one computer writes to it at a time.
 - **Quitting is always safe.** A download in progress is discarded and starts again next time; a half-copied repo never appears in the vault.
 
 ## Layout
@@ -72,7 +74,7 @@ Until StarVault bundles its own git (with packaging, in phase 5), a release buil
 
 ### Run against a fake GitHub
 
-Development builds read three overrides, which release builds (`-tags production`) compile out:
+Development builds read these overrides (and a few more, in [configuration.md](docs/configuration.md#development-only-overrides)), which release builds (`-tags production`) compile out:
 
 | Variable | Effect |
 |---|---|
@@ -98,7 +100,7 @@ Development builds use the git on your `PATH` and print a warning. Release build
 
 ### What CI checks
 
-On macOS, Windows and Ubuntu, CI runs the tests and builds the app. It then opens real windows for two more runs: the Wails integration checklist (`tools/wailscheck`), and the first minute end to end, which types `maya-dev` into the real window against the fake GitHub and times it. Failures and both summaries appear as annotations on the run, which anyone can read without signing in ([development.md](docs/development.md#verifying-a-change)).
+On macOS, Windows and Ubuntu, CI runs the tests and builds the app. It then opens real windows for two more runs: the Wails integration checklist (`tools/wailscheck`), and the app itself end to end, against the fake GitHub: the first minute (timed), a vault whose repos change upstream, and allowing, removing, restoring, moving and checking repos. Failures and both summaries appear as annotations on the run, which anyone can read without signing in ([development.md](docs/development.md#verifying-a-change)).
 
 ## Documents
 

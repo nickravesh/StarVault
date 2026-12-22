@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -72,6 +73,7 @@ type FakeGitHub struct {
 	Calls []string
 	Delay time.Duration
 
+	offline   atomic.Bool
 	fail5xx   int // the next n requests answer 502
 	secondary int // the next n requests answer 403 with Retry-After
 	// ListingFilter, if set, changes the star list served for a login, for
@@ -133,6 +135,10 @@ func NewFakeGitHub() *FakeGitHub {
 
 // URL is the fake API's base URL.
 func (f *FakeGitHub) URL() string { return f.server.URL }
+
+// SetOffline makes GitHub unreachable, or reachable again: every request's
+// connection is closed without an answer.
+func (f *FakeGitHub) SetOffline(off bool) { f.offline.Store(off) }
 
 // Close stops the server.
 func (f *FakeGitHub) Close() { f.server.Close() }
@@ -249,6 +255,9 @@ func (f *FakeGitHub) CallLog() []string {
 }
 
 func (f *FakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
+	if f.offline.Load() {
+		panic(http.ErrAbortHandler) // hangs up without an answer
+	}
 	if f.Delay > 0 {
 		time.Sleep(f.Delay)
 	}

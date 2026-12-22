@@ -80,7 +80,7 @@
       placeholder="GitHub username"
       aria-label="GitHub username"
       aria-describedby="who"
-      aria-invalid={!!lookup.problem}
+      aria-invalid={!!lookup.problem && !lookup.offline}
       autocomplete="off"
       autocapitalize="off"
       spellcheck={false}

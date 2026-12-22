@@ -7,6 +7,9 @@ import { bytes, plural } from "./format";
 import type { Problem, Profile } from "$bindings/starvault/core/domain/models";
 import type { Estimate } from "$bindings/starvault/core/vault/models";
 
+/** retryEvery is how long to wait between tries while GitHub can't be reached. */
+const retryEvery = 5000;
+
 export class ProfileLookup {
   text = $state("");
   profile = $state<Profile | null>(null);
@@ -14,11 +17,13 @@ export class ProfileLookup {
   looking = $state(false);
   estimate = $state<Estimate | null>(null);
   login = $derived(normalizeLogin(this.text));
+  offline = $derived(this.problem?.code === "net.offline");
   #seq = 0;
 
   constructor() {
     // Look the user up once the text is a well-formed login and typing has
-    // paused for 600 ms.
+    // paused for 600 ms. Offline, it's tried again until GitHub answers; what
+    // was said stays on screen meanwhile.
     $effect(() => {
       const l = this.login;
       const mine = ++this.#seq;
@@ -27,19 +32,30 @@ export class ProfileLookup {
       this.problem = null;
       this.looking = !!l;
       if (!l) return;
-      const timer = setTimeout(async () => {
+      let timer = 0;
+      const look = async () => {
+        // A pasted address becomes the name it holds (story 1.1).
+        if (this.text.includes("/")) this.text = l;
         try {
           const p = await VS.LookupProfile(l);
           if (mine !== this.#seq) return;
+          this.problem = null;
           this.profile = p;
           this.#loadEstimate();
         } catch (e) {
-          if (mine === this.#seq) this.problem = asProblem(e);
+          if (mine !== this.#seq) return;
+          const problem = asProblem(e);
+          this.problem = problem;
+          if (problem.code === "net.offline") timer = window.setTimeout(look, retryEvery);
         } finally {
           if (mine === this.#seq) this.looking = false;
         }
-      }, 600);
-      return () => clearTimeout(timer);
+      };
+      timer = window.setTimeout(look, 600);
+      return () => {
+        this.#seq++; // an answer still on its way is for nobody
+        clearTimeout(timer);
+      };
     });
     $effect(() =>
       onChange((c) => {

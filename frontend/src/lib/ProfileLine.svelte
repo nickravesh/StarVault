@@ -3,7 +3,13 @@
   import { count } from "./format";
   import type { ProfileLookup } from "./lookup.svelte";
 
-  let { lookup, center = false }: { lookup: ProfileLookup; center?: boolean } = $props();
+  type Props = {
+    lookup: ProfileLookup;
+    center?: boolean;
+    /** offline is what to say while GitHub can't be reached. */
+    offline?: string;
+  };
+  let { lookup, center = false, offline = "" }: Props = $props();
   let avatarFailed = $state("");
 </script>
 
@@ -22,7 +28,8 @@
       {/if}
     </span>
   {:else if lookup.problem}
-    <span class={lookup.problem.code === "github.userNotFound" ? "" : "text-muted-foreground"}>{lookup.problem.sentence}</span>
+    <span class={lookup.problem.code === "github.userNotFound" ? "" : "text-muted-foreground"}>{(lookup.offline && offline) || lookup.problem.sentence}</span
+    >
   {:else if lookup.looking}
     <span class="text-muted-foreground">Looking up @{lookup.login}…</span>
   {:else if lookup.text.trim() && !lookup.login}

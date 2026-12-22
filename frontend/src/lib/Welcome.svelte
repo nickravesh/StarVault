@@ -1,7 +1,7 @@
 <script lang="ts">
   // First run (spec §3.1): one question, then the folder and an honest
   // estimate of the space, then "Start keeping my stars".
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import { Button } from "$lib/components/ui/button";
   import { Input } from "$lib/components/ui/input";
   import ProfileLine from "./ProfileLine.svelte";
@@ -59,7 +59,25 @@
     }
   }
 
+  // Start when online (story 1.4): pressed while GitHub can't be reached, it
+  // starts by itself once the lookup gets through. Another name, or a name
+  // GitHub doesn't know, calls it off.
+  let waitingFor = $state("");
+  let waiting = $derived(!!waitingFor && waitingFor === lookup.login);
+  $effect(() => {
+    if (!waitingFor) return;
+    if (!waiting || (lookup.problem && !lookup.offline)) waitingFor = "";
+    else if (profile) {
+      waitingFor = "";
+      untrack(start);
+    }
+  });
+
   async function start() {
+    if (lookup.offline && !profile && !space?.problem) {
+      waitingFor = lookup.login ?? "";
+      return;
+    }
     if (!profile || creating || space?.problem) return;
     creating = true;
     createProblem = null;
@@ -115,10 +133,16 @@
         spellcheck={false}
         class="h-10 max-w-[360px] text-center text-base md:text-base"
         aria-describedby="who"
-        aria-invalid={!!lookup.problem}
+        aria-invalid={!!lookup.problem && !lookup.offline}
       />
 
-      <ProfileLine {lookup} center />
+      <ProfileLine
+        {lookup}
+        center
+        offline={waiting
+          ? `StarVault will start keeping the stars of @${lookup.login} as soon as you're back online.`
+          : "Can't reach GitHub. StarVault can start as soon as you're back online."}
+      />
 
       <div class="text-muted-foreground">
         Kept in <b class="text-foreground" data-selectable>{tildePath(folder, home)}</b>
@@ -177,9 +201,13 @@
         {/if}
       {/if}
 
-      <Button type="submit" size="lg" class="mt-2" disabled={!profile || creating || !!space?.problem}>
-        {creating ? "Starting…" : "Start keeping my stars"}
-      </Button>
+      {#if waiting && !profile}
+        <Button type="button" size="lg" variant="outline" class="mt-2" onclick={() => (waitingFor = "")}>Don't start</Button>
+      {:else}
+        <Button type="submit" size="lg" class="mt-2" disabled={(!profile && !lookup.offline) || creating || !!space?.problem}>
+          {creating ? "Starting…" : lookup.offline && !profile ? "Start when online" : "Start keeping my stars"}
+        </Button>
+      {/if}
       {#if createProblem}
         <p class="m-0" role="alert">{createProblem.sentence}</p>
       {/if}

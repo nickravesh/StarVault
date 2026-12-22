@@ -101,10 +101,45 @@ func startSelfTest(app *application.App, win *application.WebviewWindow, vs *Vau
 		if !driven {
 			driven = true
 			login, _ := json.Marshal(t.login)
-			win.ExecJS(strings.ReplaceAll(selfTestDriver, "__LOGIN__", string(login)))
+			go func() {
+				if err := t.offline(); err != nil {
+					t.finish("offline on first run: " + err.Error())
+					return
+				}
+				win.ExecJS(strings.ReplaceAll(selfTestDriver, "__LOGIN__", string(login)))
+			}()
 		}
 	})
 	time.AfterFunc(timeout, func() { t.finish(fmt.Sprintf("gave up after %s", timeout)) })
+}
+
+// offline is the welcome screen without a connection (story 1.4): it offers
+// to start once there is one, and can be told not to. The first minute then
+// begins as usual, with the button.
+func (t *selfTest) offline() error {
+	if t.controlURL == "" {
+		return nil
+	}
+	if err := t.control("offline", "", nil); err != nil {
+		return err
+	}
+	err := t.page(`
+	  type(await until("the username field", () => document.getElementById("login")), $1);
+	  (await button("Start when online", /^Start when online$/)).click();
+	  await says("that it will start", /will start keeping the stars of @.* as soon as you're back online/);
+	  (await button("Don't start", /^Don't start$/)).click();
+	  await button("Start when online again", /^Start when online$/);
+	`, t.login)
+	if back := t.control("online", "", nil); err == nil {
+		err = back
+	}
+	if err != nil {
+		return err
+	}
+	return t.page(`
+	  await button("Start, once GitHub answers", /^Start keeping my stars$/);
+	  type(document.getElementById("login"), "");
+	`)
 }
 
 // selfTestDriver acts on the page the way a person would. A thrown error

@@ -18,6 +18,7 @@
 //	curl "$STARVAULT_FAKE_CONTROL/add?repo=new/repo"         (a new repo, starred)
 //	curl "$STARVAULT_FAKE_CONTROL/rename?repo=spf13/cobra&to=spf13/cobra2"
 //	curl "$STARVAULT_FAKE_CONTROL/delete?repo=spf13/cobra"   (and /block?reason=dmca, /restore)
+//	curl "$STARVAULT_FAKE_CONTROL/offline"                   (the API can't be reached; /online ends it)
 //	curl "$STARVAULT_FAKE_CONTROL/log"
 //
 // With -churn 2s it changes a random repo every 2 seconds.
@@ -209,6 +210,11 @@ func control(w *testsupport.World) http.Handler {
 		action := strings.Trim(r.URL.Path, "/")
 		if action == "log" {
 			fmt.Fprintln(rw, strings.Join(w.Log(), "\n"))
+			return
+		}
+		if action == "offline" || action == "online" {
+			w.GH.SetOffline(action == "offline")
+			fmt.Fprintf(rw, "%s: done\n", action)
 			return
 		}
 		name := r.FormValue("repo")

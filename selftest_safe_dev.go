@@ -426,7 +426,13 @@ func (t *selfTest) safeMove(ctx context.Context) error {
 		_, err := os.Stat(from)
 		return p == nil && s.Mode == "" && s.Vault.Path == dest && os.IsNotExist(err)
 	}); err != nil {
-		return err
+		s, p := t.svc.Summary(ctx)
+		if p != nil {
+			return fmt.Errorf("%w (%v)", err, p)
+		}
+		left, _ := os.ReadDir(from)
+		return fmt.Errorf("%w (it's at %s, mode %q; %d entries left in the old folder; moved: %t, leftovers: %t)",
+			err, s.Vault.Path, s.Mode, len(left), t.hasActivity(ctx, "vaultMoved"), t.hasActivity(ctx, "moveLeftovers"))
 	}
 	if !t.hasActivity(ctx, "vaultMoved") {
 		return fmt.Errorf("the move isn't in Activity")

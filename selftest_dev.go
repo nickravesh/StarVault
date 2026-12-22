@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -87,6 +88,8 @@ func startSelfTest(app *application.App, win *application.WebviewWindow, vs *Vau
 	if t.login == "" {
 		t.login = "maya-dev"
 	}
+	// As StarVault will show it: CI on Windows mixes / and \ in the path.
+	t.vaultDir = filepath.Clean(t.vaultDir)
 	vs.test = t
 	log.Printf("self-test: vault %s, user %s, results %s", t.vaultDir, t.login, t.out)
 

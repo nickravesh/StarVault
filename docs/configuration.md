@@ -45,7 +45,7 @@ These exist only in development builds, the ones compiled **without** `-tags pro
 | `STARVAULT_VAULT_DIR` | The vault folder the welcome screen offers instead of `~/StarVault`, so trying the app never creates a folder in your home | `overrides_dev.go:74`, `vaultservice.go:116` |
 | `STARVAULT_AUTOSTART` | `1` lets a development build really register itself to start at login. Without it, turning start at login on only logs *development build: start at login not registered*, so test runs don't leave login items behind. | `overrides_dev.go:98` |
 
-The self-test reads more (`selftest_dev.go:71`, `selftest_living_dev.go:39`). It also needs `STARVAULT_DATA_DIR`, and refuses to start without it, so it never touches real data:
+The self-test reads more (`selftest_dev.go:72`, `selftest_living_dev.go:39`). It also needs `STARVAULT_DATA_DIR`, and refuses to start without it, so it never touches real data:
 
 | Variable | Effect |
 |---|---|

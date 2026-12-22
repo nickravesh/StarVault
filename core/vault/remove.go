@@ -118,6 +118,9 @@ func (v *openVault) remove(ctx context.Context, r index.Removal) *domain.Problem
 		return prob
 	}
 	defer release()
+	if p := v.closeAllOpened(ctx, r.ID, repoName(r.FullName)); p != nil {
+		return p
+	}
 	reason := index.RemovedByUser
 	if r.Kept && r.Folder != "" {
 		src := filepath.Join(v.path, filepath.FromSlash(r.Folder))

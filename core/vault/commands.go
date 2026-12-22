@@ -233,6 +233,11 @@ func (s *Service) MoveFolder(ctx context.Context, id int64) *domain.Problem {
 			return domain.Internal(err)
 		}
 		_ = os.Remove(filepath.Dir(rv.Path)) // the old owner folder, if now empty
+		if opened, err := v.db.OpenedVersions(ctx, id); err == nil {
+			for _, o := range opened {
+				v.checkOneOpened(o)
+			}
+		}
 		v.rewriteSidecar(to, index.Work{RepoID: rv.ID, GitHubID: rv.GitHubID, FullName: rv.FullName, History: rv.History}, gitengine.FolderResult{})
 		v.activity("folderMoved", id, 0, map[string]any{"from": rv.Folder, "to": folder})
 		s.changed(rev, id)

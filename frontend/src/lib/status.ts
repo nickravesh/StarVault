@@ -101,7 +101,7 @@ const damagedFiles = (n: number) => plural(n, "file", "files");
  * a rename, no longer starred, Git LFS. Each is one sentence, with the
  * action that resolves it, if there is one.
  */
-export type Clause = { text: string; action?: "switch" | "move" };
+export type Clause = { text: string; action?: "switch" | "move" | "changes" | "submodules" };
 
 export function clauses(r: RepoView, now: number): Clause[] {
   const out: Clause[] = [];
@@ -114,10 +114,10 @@ export function clauses(r: RepoView, now: number): Clause[] {
       });
       break;
     case "yourChanges":
-      out.push({ text: `Your folder shows the version${from} and has changes of yours, so StarVault leaves it as it is. Updates are still kept.` });
+      out.push({ text: `Your folder shows the version${from} and has changes of yours, so StarVault leaves it as it is. Updates are still kept.`, action: "changes" });
       break;
     case "otherBranch":
-      out.push({ text: "Your folder is on another branch, so StarVault leaves it as it is. Updates are still kept." });
+      out.push({ text: "Your folder is on another branch, so StarVault leaves it as it is. Updates are still kept.", action: "changes" });
       break;
     case "updatesOff":
       out.push({ text: `Your folder shows the version${from}. Working folders aren't updated, as set in Settings. Updates are still kept.` });
@@ -126,6 +126,9 @@ export function clauses(r: RepoView, now: number): Clause[] {
   if (r.previousName) out.push({ text: `Now called ${r.fullName}. Its folder still has the old name.`, action: "move" });
   if (r.unstarred) out.push({ text: "No longer starred. It's kept." });
   if (r.unfollowed) out.push({ text: "You no longer follow the profile it came from. It's kept, and still updates." });
+  if (r.submodules > 0) {
+    out.push({ text: r.submodules === 1 ? "Uses a submodule: another repo, which isn't downloaded with it." : `Uses ${r.submodules} submodules: other repos, which aren't downloaded with it.`, action: "submodules" });
+  }
   if (r.lfs) out.push({ text: "Large files stored with Git LFS aren't kept, only their pointers." });
   return out;
 }

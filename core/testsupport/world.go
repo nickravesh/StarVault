@@ -52,16 +52,17 @@ func (w *World) IDs() []int64 {
 	return ids
 }
 
-// Find returns a repo's id by its current full name (case-insensitive).
-func (w *World) Find(fullName string) (int64, bool) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	for id, r := range w.repos {
-		if strings.EqualFold(w.name(r), fullName) {
-			return id, true
+// Find returns a repo's id by its current full name (case-insensitive),
+// also of one that isn't starred.
+func (w *World) Find(fullName string) (id int64, ok bool) {
+	w.GH.Change(func() {
+		for i, r := range w.GH.repos {
+			if strings.EqualFold(r.FullName, fullName) {
+				id, ok = i, true
+			}
 		}
-	}
-	return 0, false
+	})
+	return id, ok
 }
 
 // Name is a repo's current full name.
@@ -97,6 +98,9 @@ func (w *World) repo(id int64) (*FakeRepo, string, error) {
 	w.mu.Lock()
 	r := w.repos[id]
 	w.mu.Unlock()
+	if r == nil {
+		r = w.GH.Repo(id) // one nobody starred
+	}
 	if r == nil {
 		return nil, "", fmt.Errorf("no repo %d", id)
 	}

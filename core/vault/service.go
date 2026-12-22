@@ -43,6 +43,14 @@ type Git interface {
 	Repair(ctx context.Context, req gitengine.UpdateRequest, scratch string) (gitengine.UpdateResult, error)
 	Maintain(ctx context.Context, dir string) error
 	FolderFacts(ctx context.Context, dir string) (head, branch string, at time.Time, lfs bool, submodules int)
+	VersionSize(ctx context.Context, dir, commit string) (int64, error)
+	OpenVersion(ctx context.Context, dir, ref, commit, path string) error
+	OpenedVersions(dir string) ([]gitengine.OpenedVersion, error)
+	RelinkVersion(ctx context.Context, dir, path string) error
+	ForgetVersion(dir, path string) error
+	VersionEdited(ctx context.Context, path, commit string) (bool, error)
+	Changes(ctx context.Context, dir string, limit int) (gitengine.FolderChanges, error)
+	SubmoduleURLs(ctx context.Context, dir string) []string
 }
 
 // Notifier shows system notifications. Failures are logged, never fatal.

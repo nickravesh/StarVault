@@ -295,6 +295,40 @@
     if (id !== null && !many) act(() => fn(id));
   }
 
+  // A preserved version opens like the repo does, in a folder of its own.
+  async function openVersion(id: number, version: number) {
+    if (openers.length === 0) openers = await VS.Openers().catch(() => []);
+    await act(() => VS.OpenPreserved(id, version, openers[0]?.id ?? "system"));
+  }
+
+  async function closeVersion(id: number, version: number, confirmed = false) {
+    actionProblem = null;
+    try {
+      await VS.ClosePreserved(id, version, confirmed);
+    } catch (e) {
+      const p = asProblem(e);
+      if (p.code === "version.edited") {
+        asking = { sentence: p.sentence, confirm: "Close and delete", run: () => closeVersion(id, version, true) };
+      } else {
+        actionProblem = p;
+      }
+    }
+  }
+
+  // addSubmodules opens Add with the repos a repo uses filled in.
+  function addSubmodules(id: number) {
+    act(async () => {
+      const m = await VS.Submodules(id);
+      if (m.repos.length === 0) {
+        say("Its submodules aren't on GitHub, so StarVault can't add them.");
+        return;
+      }
+      addText = m.repos.join("\n");
+      adding = "repos";
+      if (m.elsewhere > 0) say(`${plural(m.elsewhere, "submodule isn't", "submodules aren't")} on GitHub, so StarVault can't add ${m.elsewhere === 1 ? "it" : "them"}.`);
+    });
+  }
+
   // bulk runs a command on several repos and says so while it runs.
   async function bulk(doing: string, fn: () => Promise<void>) {
     busy = doing;
@@ -910,6 +944,9 @@
             act(() => VS.GetFullHistory([id]));
           }}
           onremove={() => remove([selected!.id])}
+          onopenversion={(version) => openVersion(selected!.id, version)}
+          oncloseversion={(version) => closeVersion(selected!.id, version)}
+          onsubmodules={() => addSubmodules(selected!.id)}
           onreadme={() => command("readme")}
           onrestore={() => {
             const id = selected!.id;

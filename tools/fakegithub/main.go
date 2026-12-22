@@ -162,11 +162,13 @@ func main() {
 	// Repos nobody starred, for adding by hand.
 	for i, name := range []string{"loose/lantern", "loose/harbor", "loose/quarry"} {
 		files := map[string]string{"README.md": "# " + name + "\n\nNobody starred this one.\n"}
-		if name == "loose/lantern" {
+		switch name {
+		case "loose/harbor":
+			files[".gitmodules"] = "[submodule \"quarry\"]\n\tpath = quarry\n\turl = ../quarry\n"
+		case "loose/lantern":
 			files = map[string]string{"README.md": richReadme, "logo.png": logo, "docs/guide.md": "# Guide\n"}
 		}
-		if err := fx.Add(testsupport.FixtureSpec{FullName: name, Commits: 2,
-			Files: files}); err != nil {
+		if err := fx.Add(testsupport.FixtureSpec{FullName: name, Commits: 2, Files: files}); err != nil {
 			log.Fatalf("fixture %s: %v", name, err)
 		}
 		gh.AddRepo(&testsupport.FakeRepo{ID: int64(6000 + i), FullName: name, SizeKB: int64(40 + i), DefaultBranch: "main",

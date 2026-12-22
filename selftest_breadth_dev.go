@@ -5,7 +5,10 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"starvault/core/domain"
@@ -33,6 +36,8 @@ func (t *selfTest) breadth() bool {
 		{"add a GitHub token, see whose it is, and remove it", t.breadthToken},
 		{"select several repos, act on them together, and undo", t.breadthSelect},
 		{"read a README, open a link in it, and see it larger, and find a word in it", t.breadthReadme},
+		{"open a preserved version, and close it with changes in it", t.breadthOpened},
+		{"show changes in a folder, and add a repo's submodules", t.breadthChanges},
 	})
 	if ok {
 		t.note("breadthDone")
@@ -167,6 +172,94 @@ func (t *selfTest) breadthReadme(ctx context.Context) error {
 		return fmt.Errorf("opened %q in the browser, want %q", t.links, want)
 	}
 	return nil
+}
+
+// breadthOpened opens the version of loose/quarry from before its history
+// was rewritten (it has its full history), changes a file in it, and closes it.
+func (t *selfTest) breadthOpened(ctx context.Context) error {
+	const name = "loose/quarry"
+	if err := t.control("rewrite", name, nil); err != nil {
+		return err
+	}
+	if err := t.page(`await pick($1); press("r");`, name); err != nil {
+		return err
+	}
+	if err := t.untilRepo(ctx, name, "with a preserved version", func(r vault.RepoView) bool { return r.PreservedCount == 1 && !r.Downloading }); err != nil {
+		return err
+	}
+	if err := t.page(`
+	  const versions = () => document.querySelector('section[aria-labelledby="preserved-h"]');
+	  await until("the preserved version", versions);
+	  (await button("Open", /^Open$/, versions())).click();
+	  await until("where it's open", () => /Open as quarry@/.test(versions().innerText));
+	`); err != nil {
+		return err
+	}
+	opened := "" // the last thing opened: the version, once it's there
+	if err := t.until("the version to open in the editor", func() bool {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		opened = t.opened
+		return strings.Contains(filepath.ToSlash(opened), "/.starvault/opened/quarry@")
+	}); err != nil {
+		return err
+	}
+	mine := filepath.Join(opened, "mine.txt")
+	if err := os.WriteFile(mine, []byte("mine\n"), 0o644); err != nil {
+		return err
+	}
+	if err := t.page(`
+	  const versions = () => document.querySelector('section[aria-labelledby="preserved-h"]');
+	  (await button("Close", /^Close$/, versions())).click();
+	  const sheet = await until("the question", () => [...document.querySelectorAll("dialog[open]")].find((d) => /You've changed files in this opened version/.test(d.innerText)));
+	  (await button("Cancel", /^Cancel$/, sheet)).click();
+	  await until("the question to go", () => !document.querySelector("dialog[open]"));
+	`); err != nil {
+		return err
+	}
+	if _, err := os.Stat(mine); err != nil {
+		return fmt.Errorf("Cancel closed the version: %w", err)
+	}
+	if err := t.page(`
+	  const versions = () => document.querySelector('section[aria-labelledby="preserved-h"]');
+	  (await button("Close", /^Close$/, versions())).click();
+	  (await button("Close and delete", /^Close and delete$/)).click();
+	  await until("it to close", () => !/Open as/.test(versions().innerText));
+	`); err != nil {
+		return err
+	}
+	if _, err := os.Stat(opened); !os.IsNotExist(err) {
+		return fmt.Errorf("closing left %s (%v)", opened, err)
+	}
+	return nil
+}
+
+// breadthChanges changes a file in loose/harbor's folder, and adds the repo
+// it has as a submodule, loose/quarry.
+func (t *selfTest) breadthChanges(ctx context.Context) error {
+	const name = "loose/harbor"
+	r, err := t.safeRepo(ctx, name)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(r.Path, "my notes.txt"), []byte("mine\n"), 0o644); err != nil {
+		return err
+	}
+	if err := t.control("push", name, nil); err != nil {
+		return err
+	}
+	return t.page(`
+	  await pick($1);
+	  press("r");
+	  (await button("Show changes", /^Show changes$/)).click();
+	  await until("the changed file", () => /1 file not committed\s+my notes\.txt\s+new/.test(document.querySelector("aside").innerText));
+	  (await button("Hide changes", /^Hide changes$/)).click();
+	  (await button("Add it to your vault", /^Add it to your vault$/)).click();
+	  const sheet = await until("the sheet", () => document.querySelector('dialog[open][aria-labelledby="add-repos-h"]'));
+	  await until("the submodule's repo", () => sheet.querySelector("textarea").value === "loose/quarry");
+	  sheet.close();
+	  await until("the sheet to close", () => !document.querySelector("dialog[open]"));
+	`, name)
 }
 
 // breadthSelect selects with ⇧, ⌘ and Select All, then removes three repos

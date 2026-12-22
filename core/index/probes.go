@@ -249,6 +249,10 @@ type PreservedVersion struct {
 	PreservedRef string    `json:"preservedRef"`
 	Commit       string    `json:"commit"`
 	PreservedAt  time.Time `json:"preservedAt"`
+	// OpenedPath is where it's checked out, relative to the vault, and
+	// OpenedBytes what that takes; "" while it isn't opened.
+	OpenedPath  string `json:"openedPath"`
+	OpenedBytes int64  `json:"openedBytes"`
 }
 
 // AddPreserved records preserved versions outside an update, for example the
@@ -272,7 +276,7 @@ func (db *DB) AddPreserved(ctx context.Context, repoID int64, pv []PreservedVers
 // PreservedVersions lists a repo's preserved versions, newest first.
 func (db *DB) PreservedVersions(ctx context.Context, repoID int64) ([]PreservedVersion, error) {
 	rows, err := db.r.QueryContext(ctx, `
-		SELECT id, kind, original_ref, preserved_ref, commit_id, preserved_at FROM preserved_versions
+		SELECT id, kind, original_ref, preserved_ref, commit_id, preserved_at, COALESCE(opened_path, ''), opened_bytes FROM preserved_versions
 		WHERE repo_id = ? ORDER BY preserved_at DESC, id DESC`, repoID)
 	if err != nil {
 		return nil, err
@@ -282,11 +286,55 @@ func (db *DB) PreservedVersions(ctx context.Context, repoID int64) ([]PreservedV
 	for rows.Next() {
 		var p PreservedVersion
 		var at sql.NullString
-		if err := rows.Scan(&p.ID, &p.Kind, &p.OriginalRef, &p.PreservedRef, &p.Commit, &at); err != nil {
+		if err := rows.Scan(&p.ID, &p.Kind, &p.OriginalRef, &p.PreservedRef, &p.Commit, &at, &p.OpenedPath, &p.OpenedBytes); err != nil {
 			return nil, err
 		}
 		p.PreservedAt = parseTS(at)
 		out = append(out, p)
 	}
 	return out, rows.Err()
+}
+
+// Opened is a preserved version that's checked out.
+type Opened struct {
+	VersionID int64
+	RepoID    int64
+	Folder    string // the repo's folder; "" if it isn't kept
+	Commit    string
+	Path      string // relative to the vault
+}
+
+// OpenedVersions lists the preserved versions that are checked out, of one
+// repo or, with repoID 0, of all.
+func (db *DB) OpenedVersions(ctx context.Context, repoID int64) ([]Opened, error) {
+	rows, err := db.r.QueryContext(ctx, `
+		SELECT p.id, p.repo_id, COALESCE(r.folder, ''), p.commit_id, p.opened_path
+		FROM preserved_versions p JOIN repos r ON r.id = p.repo_id
+		WHERE p.opened_path IS NOT NULL AND (? = 0 OR p.repo_id = ?) ORDER BY p.id`, repoID, repoID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Opened
+	for rows.Next() {
+		var o Opened
+		if err := rows.Scan(&o.VersionID, &o.RepoID, &o.Folder, &o.Commit, &o.Path); err != nil {
+			return nil, err
+		}
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
+// SetOpened records where a preserved version is checked out and what that
+// takes; an empty path means it's closed.
+func (db *DB) SetOpened(ctx context.Context, versionID int64, path string, bytes int64) (int64, error) {
+	return db.write(ctx, func(tx *sql.Tx) (bool, error) {
+		res, err := tx.ExecContext(ctx, `UPDATE preserved_versions SET opened_path = NULLIF(?, ''), opened_bytes = ? WHERE id = ?`, path, bytes, versionID)
+		if err != nil {
+			return false, err
+		}
+		n, _ := res.RowsAffected()
+		return n > 0, nil
+	})
 }

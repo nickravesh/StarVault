@@ -4,6 +4,7 @@
   // Return opens, ⌥⌘R shows the folder, ⌘R updates now.
   import { Clipboard } from "@wailsio/runtime";
   import { Button } from "$lib/components/ui/button";
+  import Changes from "./Changes.svelte";
   import Readme from "./Readme.svelte";
   import { PRESERVED, STATUS, clauses, refName, sourceNames, sentence } from "./status";
   import { bytes, date, exact, relTime, splitName } from "./format";
@@ -38,6 +39,10 @@
     onfullhistory: () => void;
     onremove: () => void;
     onrestore: () => void;
+    onopenversion: (id: number) => void;
+    oncloseversion: (id: number) => void;
+    /** add the repos it uses as submodules */
+    onsubmodules: () => void;
     /** show the README larger */
     onreadme: () => void;
   };
@@ -62,8 +67,14 @@
     onfullhistory,
     onremove,
     onrestore,
+    onopenversion,
+    oncloseversion,
+    onsubmodules,
     onreadme,
   }: Props = $props();
+
+  // The repo whose changes are listed; another one starts closed.
+  let changesOf = $state<number | null>(null);
 
   let copied = $state<number | null>(null);
   async function copy(id: number, commit: string) {
@@ -123,6 +134,14 @@
         <Button size="sm" variant="outline" class="mt-1.5" disabled={readOnly || repo.downloading} onclick={onswitch}>Switch to GitHub's version</Button>
       {:else if c.action === "move"}
         <Button size="sm" variant="outline" class="mt-1.5" disabled={readOnly || repo.downloading} onclick={onmove}>Move folder</Button>
+      {:else if c.action === "changes"}
+        {@const shown = changesOf === repo.id}
+        <Button size="sm" variant="outline" class="mt-1.5" disabled={missing} aria-expanded={shown} onclick={() => (changesOf = shown ? null : repo.id)}>
+          {shown ? "Hide changes" : "Show changes"}
+        </Button>
+        {#if shown && !missing}<Changes id={repo.id} stamp="{repo.folderState} {repo.updatedAt} {repo.lastCheckedAt}" />{/if}
+      {:else if c.action === "submodules"}
+        <Button size="sm" variant="outline" class="mt-1.5" disabled={readOnly} onclick={onsubmodules}>Add {repo.submodules === 1 ? "it" : "them"} to your vault</Button>
       {/if}
     {/each}
     {#if failing}
@@ -238,16 +257,36 @@
               <span class="text-muted-foreground shrink-0" title={exact(p.preservedAt)}>{date(p.preservedAt, clock.now)}</span>
             </div>
             <div class="text-muted-foreground">{PRESERVED[p.kind] ?? p.kind}</div>
-            <div class="flex items-center justify-between gap-2">
-              <code class="text-muted-foreground font-mono text-[11px]" data-selectable>{p.commit.slice(0, 12)}</code>
-              <button type="button" class="text-link shrink-0 hover:underline" onclick={() => copy(p.id, p.commit)}>
+            {#if p.openedPath}
+              <div class="text-muted-foreground break-words">
+                Open as <span data-selectable title={p.openedPath}>{p.openedPath.split("/").at(-1)}</span>, using {bytes(p.openedBytes)}
+              </div>
+            {/if}
+            <div class="flex flex-wrap items-center gap-x-3">
+              <button
+                type="button"
+                class="text-link hover:underline disabled:opacity-50 disabled:hover:no-underline"
+                disabled={!kept || missing || (readOnly && !p.openedPath)}
+                onclick={() => onopenversion(p.id)}>Open</button
+              >
+              {#if p.openedPath}
+                <button
+                  type="button"
+                  class="text-link hover:underline disabled:opacity-50 disabled:hover:no-underline"
+                  disabled={readOnly}
+                  title="Deletes its folder. The version stays preserved."
+                  onclick={() => oncloseversion(p.id)}>Close</button
+                >
+              {/if}
+              <span class="flex-1"></span>
+              <button type="button" class="text-link hover:underline" title={p.commit} onclick={() => copy(p.id, p.commit)}>
                 {copied === p.id ? "Copied" : "Copy commit ID"}
               </button>
             </div>
           </li>
         {/each}
       </ul>
-      <p class="text-muted-foreground m-0 mt-1.5">Opening a preserved version comes in a later version. Its commit ID works with git in the folder.</p>
+      <p class="text-muted-foreground m-0 mt-1.5">Each opens as a folder of its own, so this repo's folder stays as it is.</p>
     </section>
   {/if}
   {#if repo.problemDetail && repo.status !== "safe"}

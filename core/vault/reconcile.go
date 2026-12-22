@@ -126,6 +126,7 @@ func (v *openVault) pass() {
 		v.heartbeat(now)
 		// Bookkeeping that needs no network runs even while paused.
 		v.checkFolders()
+		v.checkOpened()
 		v.trashOld(now)
 		v.snapshot(false)
 		_ = v.db.SpreadUpkeep(v.ctx, v.s.cfg.VerifyEvery, v.s.cfg.RepackEvery, now)

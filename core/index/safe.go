@@ -134,13 +134,13 @@ func scanIDs(rows *sql.Rows) ([]int64, error) {
 }
 
 // VaultBytes is the space the vault's copies use, measured: kept repos with
-// their preserved versions, and removed repos whose files are still in the
-// Removed area (system design §3.7).
+// their preserved versions and what's checked out of those, and removed
+// repos whose files are still in the Removed area (system design §3.7).
 func (db *DB) VaultBytes(ctx context.Context) (int64, error) {
 	var n int64
 	err := db.r.QueryRowContext(ctx, `
-		SELECT COALESCE(SUM(disk_bytes), 0) FROM repos
-		WHERE last_updated_at IS NOT NULL AND purged_at IS NULL`).Scan(&n)
+		SELECT (SELECT COALESCE(SUM(disk_bytes), 0) FROM repos WHERE last_updated_at IS NOT NULL AND purged_at IS NULL)
+			+ (SELECT COALESCE(SUM(opened_bytes), 0) FROM preserved_versions WHERE opened_path IS NOT NULL)`).Scan(&n)
 	return n, err
 }
 

@@ -73,7 +73,7 @@ func (e *Engine) Clone(ctx context.Context, req CloneRequest) (CloneResult, erro
 		return res, nil
 	}
 	res.Head = strings.TrimSpace(string(head))
-	res.TreeBytes, res.Files, err = e.treeSize(ctx, req.Dir)
+	res.TreeBytes, res.Files, err = e.treeSize(ctx, req.Dir, "HEAD")
 	if err != nil {
 		return res, classify(err)
 	}
@@ -135,9 +135,9 @@ func (e *Engine) recordBaseline(ctx context.Context, dir string) error {
 	return nil
 }
 
-// treeSize sums the sizes of the files HEAD would check out.
-func (e *Engine) treeSize(ctx context.Context, dir string) (int64, int, error) {
-	cmd := e.command(ctx, dir, "ls-tree", "-r", "-l", "-z", "HEAD")
+// treeSize sums the sizes of the files a revision would check out.
+func (e *Engine) treeSize(ctx context.Context, dir, rev string) (int64, int, error) {
+	cmd := e.command(ctx, dir, "ls-tree", "-r", "-l", "-z", rev)
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		return 0, 0, err

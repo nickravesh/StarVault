@@ -11,6 +11,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 
 	"starvault/core/domain"
+	"starvault/core/gitengine"
 	"starvault/core/github"
 	"starvault/core/index"
 	"starvault/core/platform"
@@ -332,6 +333,31 @@ func (s *VaultService) Openers() []platform.Opener {
 // Open opens a kept repo with an opener.
 func (s *VaultService) Open(ctx context.Context, id int64, opener string) error {
 	return fail(s.svc.Open(ctx, id, opener))
+}
+
+// OpenPreserved opens a preserved version with an opener, in a folder of its
+// own that ClosePreserved removes.
+func (s *VaultService) OpenPreserved(ctx context.Context, id, version int64, opener string) error {
+	return fail(s.svc.OpenPreserved(ctx, id, version, opener))
+}
+
+// ClosePreserved removes an opened version's folder; the version stays
+// preserved. Unless confirmed, one with the user's changes returns
+// version.edited with the question.
+func (s *VaultService) ClosePreserved(ctx context.Context, id, version int64, confirmed bool) error {
+	return fail(s.svc.ClosePreserved(ctx, id, version, confirmed))
+}
+
+// Changes lists what the user changed in a repo's folder.
+func (s *VaultService) Changes(ctx context.Context, id int64) (gitengine.FolderChanges, error) {
+	c, prob := s.svc.Changes(ctx, id)
+	return c, fail(prob)
+}
+
+// Submodules lists the repos a repo uses as submodules.
+func (s *VaultService) Submodules(ctx context.Context, id int64) (vault.Submodules, error) {
+	m, prob := s.svc.Submodules(ctx, id)
+	return m, fail(prob)
 }
 
 // Reveal shows a kept repo's folder in the file manager.

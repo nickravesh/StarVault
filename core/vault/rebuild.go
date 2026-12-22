@@ -260,6 +260,7 @@ func (v *openVault) learnCopies() {
 		if rev, err := v.db.AddPreserved(v.ctx, k.ID, pv, v.s.cfg.Now()); err == nil {
 			v.s.changed(rev, k.ID)
 		}
+		v.findOpened(k.ID, dir)
 	}
 }
 

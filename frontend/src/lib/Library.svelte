@@ -50,9 +50,10 @@
   let samples: Sample[] = [];
   let bannerSeen = $state(0);
   let view = $state<"library" | "activity" | "removed">("library");
-  // The Undo banner after Remove (spec §3.6): 10 seconds.
-  let undo = $state<{ ids: number[]; text: string } | null>(null);
-  let undoTimer: ReturnType<typeof setTimeout> | undefined;
+  // What an action just did, for 10 seconds: after Remove, with Undo for the
+  // repos in ids (spec §3.6).
+  let notice = $state<{ text: string; ids: number[] } | null>(null);
+  let noticeTimer: ReturnType<typeof setTimeout> | undefined;
   // A question before something that can't be undone or may lose the only
   // copy of something.
   let asking = $state<{ sentence: string; confirm: string; run: () => void; destructive?: boolean } | null>(null);
@@ -190,7 +191,10 @@
     const next = selectedId !== null && ids.includes(selectedId) ? (list?.neighbour(selectedId) ?? null) : null;
     try {
       const res = await VS.Remove(ids, confirmed);
-      if (res.removed.length === 0) return;
+      if (res.removed.length === 0) {
+        say(ids.length === 1 ? "That repo is no longer in your library." : "Those repos are no longer in your library.");
+        return;
+      }
       if (selectedId !== null && res.removed.includes(selectedId)) {
         if (next !== null && !res.removed.includes(next)) select(next);
         else {
@@ -199,9 +203,7 @@
         }
       }
       const text = res.removed.length === 1 ? `Removed ${res.names[0]}.` : `Removed ${plural(res.removed.length, "repo", "repos")}.`;
-      undo = { ids: res.removed, text };
-      clearTimeout(undoTimer);
-      undoTimer = setTimeout(() => (undo = null), 10_000);
+      say(text, res.removed);
       if (res.problem) actionProblem = res.problem;
       tick().then(() => list?.focus());
     } catch (e) {
@@ -214,11 +216,18 @@
     }
   }
 
+  // say shows a notice at the bottom of the window, with Undo for ids.
+  function say(text: string, ids: number[] = []) {
+    notice = { text, ids };
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => (notice = null), 10_000);
+  }
+
   function undoRemove() {
-    if (!undo) return;
-    const ids = undo.ids;
-    undo = null;
-    clearTimeout(undoTimer);
+    if (!notice) return;
+    const ids = notice.ids;
+    notice = null;
+    clearTimeout(noticeTimer);
     act(async () => {
       await VS.Restore(ids);
       select(ids[0]);
@@ -422,7 +431,7 @@
   }}
 />
 
-<div class="grid h-full grid-rows-[auto_auto_1fr_auto]">
+<div class="grid h-full grid-rows-[auto_auto_minmax(0,1fr)] auto-rows-auto">
   <header class="flex items-center gap-3 border-b px-3 py-2">
     <div class="text-muted-foreground w-[188px] truncate font-medium" title={vault.path}>{vault.name}</div>
     <div class="relative mx-auto w-full max-w-[440px]">
@@ -587,12 +596,21 @@
     </aside>
   </div>
 
-  {#if undo}
+  {#if actionProblem && (!selected || view !== "library")}
+    <!-- With a repo's details showing, the problem is said there. -->
+    <div class="bg-background flex items-center gap-3 border-t px-4 py-1.5" role="alert">
+      <span class="min-w-0 flex-1">{actionProblem.sentence}</span>
+      <button type="button" class="text-muted-foreground shrink-0 hover:underline" onclick={() => (actionProblem = null)}>Dismiss</button>
+    </div>
+  {/if}
+  {#if notice}
     <div class="bg-background flex items-center gap-3 border-t px-4 py-1.5" role="status">
-      <span class="min-w-0 truncate">{undo.text}</span>
-      <button type="button" class="text-link shrink-0 hover:underline" onclick={undoRemove}>Undo</button>
+      <span class="min-w-0 truncate">{notice.text}</span>
+      {#if notice.ids.length}
+        <button type="button" class="text-link shrink-0 hover:underline" onclick={undoRemove}>Undo</button>
+      {/if}
       <span class="flex-1"></span>
-      <button type="button" class="text-muted-foreground shrink-0 hover:underline" onclick={() => (undo = null)}>Dismiss</button>
+      <button type="button" class="text-muted-foreground shrink-0 hover:underline" onclick={() => (notice = null)}>Dismiss</button>
     </div>
   {/if}
   <footer class="bg-sidebar text-muted-foreground relative flex items-center gap-2 border-t px-4 py-1.5">

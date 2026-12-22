@@ -123,13 +123,13 @@ func (t *selfTest) page(steps string, args ...string) error {
 	t.pages[n] = answer
 	t.mu.Unlock()
 	t.win.ExecJS(fmt.Sprintf(`(async () => {
-  const answer = (text) => window.dispatchEvent(new ErrorEvent("error", { message: "self-test page %d: " + text + " ." }));
+  const answer = (text) => window.dispatchEvent(new ErrorEvent("error", { message: "self-test page %d: " + text + " ~end" }));
+  %s
   try {
-    %s
     %s
     answer("ok");
   } catch (e) {
-    answer(String(e?.message ?? e));
+    answer(String(e?.message ?? e) + "; the window: " + state());
   }
 })();`, n, safeHelpers, steps))
 	select {
@@ -143,7 +143,7 @@ func (t *selfTest) page(steps string, args ...string) error {
 	}
 }
 
-var pageAnswer = regexp.MustCompile(`(?s)^self-test page (\d+): (.*?) \.`)
+var pageAnswer = regexp.MustCompile(`(?s)^self-test page (\d+): (.*) ~end`)
 
 // pageDone passes on an answer from page; it's false for a real error.
 func (t *selfTest) pageDone(message string) bool {
@@ -171,12 +171,31 @@ const safeHelpers = `
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const until = async (what, fn, ms = 45000) => {
     const t0 = Date.now();
-    for (;;) {
+    for (let tries = 1; ; tries++) {
       const v = fn();
       if (v) return v;
-      if (Date.now() - t0 > ms) throw new Error("no " + what + " after " + ms / 1000 + " s");
+      if (Date.now() - t0 > ms) throw new Error("no " + what + " after " + ms / 1000 + " s (" + tries + " tries)");
       await sleep(100);
     }
+  };
+  // state describes the window when a step fails, because CI has no screen
+  // to look at.
+  const state = () => {
+    const text = (el, n = 160) => (el ? el.innerText.replace(/\s+/g, " ").trim().slice(0, n) : "none");
+    const all = (sel) => [...document.querySelectorAll(sel)];
+    const a = document.activeElement;
+    return JSON.stringify({
+      visible: document.visibilityState, focused: document.hasFocus(),
+      active: a ? a.tagName.toLowerCase() + " " + (a.getAttribute("aria-label") ?? text(a, 40)) : "none",
+      dialogs: all("dialog[open]").map((d) => text(d)),
+      alerts: all("[role=alert]").map((d) => text(d)),
+      banner: all("[role=status]").map((d) => text(d)),
+      find: document.querySelector('input[aria-label="Find in vault"]')?.value,
+      selected: document.querySelector("[role=option][aria-selected=true]")?.getAttribute("aria-label") ?? "none",
+      rows: all("[role=option]").length,
+      details: text(document.querySelector("aside"), 240),
+      summary: text(document.querySelector("footer")),
+    });
   };
   const type = (field, text) => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(field, text);

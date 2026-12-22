@@ -1,16 +1,10 @@
 // Platform conventions (spec §7, §10): ⌘ and ⌥ on macOS, Ctrl and Alt
 // elsewhere. App names such as Finder come from Go's single table.
-import { System } from "@wailsio/runtime";
 
-function detectMac(): boolean {
-  try {
-    return System.IsMac();
-  } catch {
-    return /Mac/.test(navigator.userAgent);
-  }
-}
-
-export const isMac = detectMac();
+// The webview knows from the start. Wails tells the page only once it has
+// loaded, so on a slow start System.IsMac() still says no here, and every ⌘
+// shortcut was ignored.
+export const isMac = /Mac/.test(navigator.platform);
 
 /** The primary modifier key: ⌘ on macOS, Ctrl elsewhere. */
 export function hasMod(e: KeyboardEvent): boolean {

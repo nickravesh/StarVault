@@ -5,6 +5,7 @@
   import { VS, asProblem } from "./api";
   import { showImages } from "./images.svelte";
   import { plural } from "./format";
+  import { isWindows } from "./platform";
   import type { View } from "$bindings/starvault/core/readme/models";
 
   type Props = {
@@ -23,6 +24,11 @@
   // Said only when it takes a while, such as a drive waking up.
   let slow = $state(false);
   let images = $derived(showImages.has(id));
+
+  // The frame has no origin, so nothing in it counts as the app's. On Windows
+  // it has the app's: Wails doesn't hear of a click on a link otherwise
+  // (docs/gotchas.md). It runs no scripts either way.
+  const sandbox = isWindows ? "allow-same-origin" : "";
 
   $effect(() => {
     void updatedAt;
@@ -74,9 +80,9 @@
     <p class="text-muted-foreground m-0 {large ? 'p-4' : ''}">This repo has no README.</p>
   {:else if view}
     <iframe
+      {sandbox}
       src={view.address}
       title="README of {name}"
-      sandbox=""
       referrerpolicy="no-referrer"
       class="min-h-0 w-full flex-1 border-0 {large ? 'mx-auto max-w-[820px] px-4 pt-4' : ''}"
     ></iframe>

@@ -52,20 +52,50 @@ try {
   linked.src = "/readme/page";
   document.getElementById("side").append(linked);
   const click = (id) => linked.contentWindow.postMessage({ click: id }, "*");
-  const arrived = async () => (await (await fetch("/readme/arrived")).text()) !== "0";
+  const arrived = async (way = "") => (await (await fetch("/readme/arrived?way=" + way)).text()) !== "0";
   await until(10000, () => at);
   const clicked = Date.now();
   let readmeClicks = 0, readmeLinkMs = "never";
   for (const wait of [10000, 5000]) {
     readmeClicks++;
     click("stay");
-    if (await until(wait, arrived)) { readmeLinkMs = Date.now() - clicked; break; }
+    if (await until(wait, () => arrived())) { readmeLinkMs = Date.now() - clicked; break; }
   }
   click("top");
   await sleep(700);
   at = ""; // where it says it is from now on
   await until(5000, () => at);
   show({ readmeStayed: at, readmeClicks, readmeLinkMs, readmeBlocked: blocked });
+
+  // 1c. The other ways (readme.go): whether the click arrived, whether the
+  //     README was still there afterwards, and whether its script ran.
+  const readmeWays = {};
+  for (const [way, sandbox] of [["self", "allow-scripts"], ["origin", "allow-same-origin"], ["origin-self", "allow-same-origin"]]) {
+    const f = document.createElement("iframe");
+    f.setAttribute("sandbox", sandbox);
+    f.src = "/readme/way";
+    let last = 0;
+    const heard = (e) => { if (e.source === f.contentWindow && e.data?.readmeWayAt) last = Date.now(); };
+    window.addEventListener("message", heard);
+    document.getElementById("side").append(f);
+    // A frame with an origin can be looked into; the other one tells.
+    const inside = way !== "self";
+    const link = (id) => { try { return f.contentDocument?.getElementById(id); } catch { return null; } };
+    const there = () => (inside ? !!link(way) : Date.now() - last < 400);
+    const click = (id) => (inside ? link(id)?.click() : f.contentWindow.postMessage({ click: id }, "*"));
+    if (await until(5000, there)) {
+      const t0 = Date.now();
+      click(way);
+      const ms = (await until(5000, () => arrived(way))) ? Date.now() - t0 : "never";
+      await sleep(700);
+      const stayed = there();
+      if (stayed) { click("top"); await sleep(300); }
+      readmeWays[way] = { ms, stayed, ran: last > 0 };
+    }
+    window.removeEventListener("message", heard);
+    f.remove();
+  }
+  show({ readmeWays });
 
   // 2. The drop handler. A synthetic drop proves the page's side; a real
   //    drag from a browser is a manual check.

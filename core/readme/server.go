@@ -112,7 +112,9 @@ func (s *Server) page(key string) (page, bool) {
 // serve writes the page. Its policy allows its own style and embedded
 // images, other servers' images once the user asked for them, and the small
 // hidden frame that links open in: WebKit empties a frame whose link is
-// answered with nothing, so it's never the README's own. The app's address
+// answered with nothing, so it's never the README's own. (On Windows, Wails
+// hears of those links only because the window gives the README's frame the
+// app's origin: frontend/src/lib/Readme.svelte.) The app's address
 // is named because 'self' doesn't match a custom scheme in WebKit.
 func (p page) serve(w http.ResponseWriter) {
 	img := "data:"

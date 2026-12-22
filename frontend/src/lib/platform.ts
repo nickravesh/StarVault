@@ -5,6 +5,7 @@
 // loaded, so on a slow start System.IsMac() still says no here, and every ⌘
 // shortcut was ignored.
 export const isMac = /Mac/.test(navigator.platform);
+export const isWindows = /Win/.test(navigator.platform);
 
 /** The primary modifier key: ⌘ on macOS, Ctrl elsewhere. */
 export function hasMod(e: KeyboardEvent): boolean {

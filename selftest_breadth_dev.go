@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -140,23 +141,28 @@ func (t *selfTest) breadthDrop(ctx context.Context) error {
 }
 
 // breadthReadme shows the README of loose/lantern, and finds the repo by a
-// word that's only there. The README has a script, a
-// picture of its own and one elsewhere (tools/fakegithub). Its frame can't be
-// reached from the page, so this reads what the frame reads; wailscheck
-// clicks a link in such a frame.
+// word that's only there. The README has a script, a picture of its own and
+// one elsewhere (tools/fakegithub). On Windows the page can reach its frame,
+// so this clicks a link in it. Elsewhere it can't, so this asks for the link's
+// address, and wailscheck clicks a link in such a frame.
 func (t *selfTest) breadthReadme(ctx context.Context) error {
 	if err := t.page(`
 	  await pick("loose/lantern");
 	  const frame = await until("the README's frame", () => document.querySelector("aside iframe"));
-	  if (frame.getAttribute("sandbox") !== "") throw new Error("the README's frame isn't sandboxed");
-	  if (frame.contentDocument) throw new Error("the page can reach into the README's frame");
+	  const windows = $1 === "windows";
+	  if (frame.getAttribute("sandbox") !== (windows ? "allow-same-origin" : "")) throw new Error("the README's frame isn't sandboxed as it should be");
+	  if (!windows && frame.contentDocument) throw new Error("the page can reach into the README's frame");
 	  const read = async (f) => (await fetch(f.getAttribute("src"))).text();
 	  let html = await read(frame);
 	  if (/<script|document\.title/.test(html)) throw new Error("the README's script got through");
 	  if (!/<img src="data:image\/png/.test(html)) throw new Error("the README's own picture is missing");
 	  if (/<img src="https:/.test(html)) throw new Error("a picture elsewhere loads without asking");
-	  const click = await fetch(frame.getAttribute("src") + "/1");
-	  if (click.status !== 204) throw new Error("a link answered " + click.status);
+	  if (windows) {
+	    (await until("the link in the README", () => frame.contentDocument?.querySelector('main a[href$="/1"]'))).click();
+	  } else {
+	    const click = await fetch(frame.getAttribute("src") + "/1");
+	    if (click.status !== 204) throw new Error("a link answered " + click.status);
+	  }
 	  const before = frame.getAttribute("src");
 	  (await button("Show images", /^Show images$/)).click();
 	  await until("the README again", () => document.querySelector("aside iframe")?.getAttribute("src") !== before);
@@ -174,12 +180,20 @@ func (t *selfTest) breadthReadme(ctx context.Context) error {
 	    return rows.length === 1 && rows[0].getAttribute("aria-label").startsWith("loose/lantern,");
 	  });
 	  type(document.querySelector('input[aria-label="Find in vault"]'), "");
-	`); err != nil {
+	`, runtime.GOOS); err != nil {
+		return err
+	}
+	want := []string{"https://lantern.invalid/"}
+	if err := t.until("the README's link opened in the browser", func() bool {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		return len(t.links) > 0
+	}); err != nil {
 		return err
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if want := []string{"https://lantern.invalid/"}; !slices.Equal(t.links, want) {
+	if !slices.Equal(t.links, want) {
 		return fmt.Errorf("opened %q in the browser, want %q", t.links, want)
 	}
 	return nil

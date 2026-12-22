@@ -56,6 +56,35 @@ func TestListIDs(t *testing.T) {
 	}
 }
 
+// Every search starts from the sorted library, so typing a long one doesn't
+// push it out: sorting it again would take longer than the search.
+func TestSearchesKeepTheLibrarysOrder(t *testing.T) {
+	db := openTest(t)
+	seedLibrary(t, db)
+	sorted := func() *int64 {
+		db.lists.mu.Lock()
+		defer db.lists.mu.Unlock()
+		for _, l := range db.lists.lists {
+			if l.key.query == "" && l.key.sort == SortName {
+				return &l.ids[0]
+			}
+		}
+		return nil
+	}
+	if _, err := db.ListIDs(ctx, "", SortName, now); err != nil {
+		t.Fatal(err)
+	}
+	first := sorted()
+	for i := range 3 * listsKept {
+		if _, err := db.ListIDs(ctx, fmt.Sprintf("search%d", i), SortName, now); err != nil {
+			t.Fatal(err)
+		}
+		if sorted() != first {
+			t.Fatalf("the library was sorted again, or forgotten, after %d searches", i+1)
+		}
+	}
+}
+
 // Can't update depends on the time too, so an order isn't trusted for long.
 func TestListIDsAge(t *testing.T) {
 	db := openTest(t)

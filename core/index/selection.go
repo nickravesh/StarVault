@@ -42,14 +42,18 @@ type orderedList struct {
 
 type listCache struct {
 	mu    sync.Mutex
-	lists []orderedList // newest last
+	lists []orderedList // last used last
 }
 
 func (c *listCache) get(k listKey, now time.Time) (orderedList, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for _, l := range c.lists {
+	for i, l := range c.lists {
 		if age := now.Sub(l.at); l.key == k && age >= 0 && age < listAge {
+			// It becomes the newest, or the sorted library, which every query
+			// starts from, would be the first to go.
+			copy(c.lists[i:], c.lists[i+1:])
+			c.lists[len(c.lists)-1] = l
 			return l, true
 		}
 	}

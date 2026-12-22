@@ -47,8 +47,9 @@ func livingEnabled() (control string, ok bool) {
 	return control, true
 }
 
-// living runs the scenario and records its checks; finish reports them.
-func (t *selfTest) living() {
+// living runs the scenario and records its checks; finish reports them. It
+// returns false if the window's part of it failed.
+func (t *selfTest) living() bool {
 	ctx := context.Background()
 	svc := t.svc
 	failed := func(name, detail string) { t.addLiving(name, false, detail) }
@@ -58,7 +59,7 @@ func (t *selfTest) living() {
 		return p == nil && s.Counts.ToDownload == 0 && len(s.Active) == 0
 	}) {
 		failed("every repo downloaded", "downloads didn't finish within 3 min")
-		return
+		return false
 	}
 	t.note("allSafe")
 
@@ -67,7 +68,7 @@ func (t *selfTest) living() {
 		id, err := findRepo(ctx, svc, n)
 		if err != nil {
 			failed("fixture repos present", err.Error())
-			return
+			return false
 		}
 		ids[n] = id
 	}
@@ -79,12 +80,12 @@ func (t *selfTest) living() {
 	} {
 		if err := t.control(c[0], c[1], nil); err != nil {
 			failed("change repos on the fake GitHub", err.Error())
-			return
+			return false
 		}
 	}
 	if err := t.control("branch", livingBranched, url.Values{"name": {livingBranch}}); err != nil {
 		failed("change repos on the fake GitHub", err.Error())
-		return
+		return false
 	}
 
 	// Update now (⇧⌘R) speeds up what the hourly and daily schedules would
@@ -109,7 +110,7 @@ func (t *selfTest) living() {
 	if branched {
 		if err := t.control("delete-branch", livingBranched, url.Values{"name": {livingBranch}}); err != nil {
 			failed("change repos on the fake GitHub", err.Error())
-			return
+			return false
 		}
 	}
 
@@ -178,6 +179,7 @@ func (t *selfTest) living() {
 	if switched {
 		t.note("switched")
 	}
+	return switched
 }
 
 // livingDriver acts on the page; a thrown error reaches ReportError.
@@ -274,7 +276,12 @@ func gitRef(dir, ref string) string {
 	if dir == "" {
 		return ""
 	}
-	out, err := exec.Command("git", "-C", dir, "rev-parse", "-q", "--verify", ref+"^{commit}").Output()
+	return gitOut(dir, "rev-parse", "-q", "--verify", ref+"^{commit}")
+}
+
+// gitOut is what a git command prints in a folder, or "" if it fails.
+func gitOut(dir string, args ...string) string {
+	out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).Output()
 	if err != nil {
 		return ""
 	}

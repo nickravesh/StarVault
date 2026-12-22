@@ -135,6 +135,9 @@ func (s *VaultService) CheckFolder(path string) vault.FolderSpace {
 // ChooseFolder asks for a vault folder with the native dialog. It returns
 // "" if the user cancels.
 func (s *VaultService) ChooseFolder(current string) (string, error) {
+	if f := s.test.chosen(); f != "" {
+		return f, nil
+	}
 	d := s.app.Dialog.OpenFile().
 		CanChooseDirectories(true).
 		CanChooseFiles(false).
@@ -398,6 +401,9 @@ func (s *VaultService) Quit() {
 // ReportError writes an error from the window to StarVault's log, so a
 // problem in the interface can be diagnosed like one in the core.
 func (s *VaultService) ReportError(message string) {
+	if s.test.pageDone(message) {
+		return
+	}
 	log.Printf("window error: %s", domain.CleanDetail(message))
 	s.test.windowError(message)
 }

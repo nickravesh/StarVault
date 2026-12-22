@@ -32,7 +32,8 @@ import (
 //	STARVAULT_DATA_DIR=<folder>        required, so real data is never touched
 //
 // With STARVAULT_FAKE_CONTROL and STARVAULT_TIMESCALE set, it goes on to the
-// living vault (selftest_living_dev.go) before writing the results.
+// living vault (selftest_living_dev.go) and "big and safe"
+// (selftest_safe_dev.go) before writing the results.
 type selfTest struct {
 	out, vaultDir, login string
 	app                  *application.App
@@ -46,6 +47,8 @@ type selfTest struct {
 	opened       string
 	errors       []string
 	notified     []string
+	choose       string // what the folder dialog answers
+	pages        map[int]chan string
 	livingChecks []check
 	finished     bool
 }
@@ -76,7 +79,7 @@ func startSelfTest(app *application.App, win *application.WebviewWindow, vs *Vau
 	timeout := selfTestTimeout
 	if control, ok := livingEnabled(); ok {
 		t.controlURL = control
-		timeout += livingTimeout*2 + 5*time.Minute
+		timeout += livingTimeout*2 + 5*time.Minute + safeTotal
 	}
 	if t.vaultDir == "" || os.Getenv("STARVAULT_DATA_DIR") == "" {
 		log.Fatal("self-test: set STARVAULT_SELFTEST_VAULT and STARVAULT_DATA_DIR, so it never touches real data")
@@ -155,6 +158,16 @@ func (t *selfTest) folder() string {
 	return t.vaultDir
 }
 
+// chosen answers the native folder dialog, which nobody is there to use.
+func (t *selfTest) chosen() string {
+	if t == nil {
+		return ""
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.choose
+}
+
 // opener records Open instead of launching an editor on the test machine.
 func (t *selfTest) opener(o vault.Opener) vault.Opener {
 	if t == nil {
@@ -212,7 +225,9 @@ func (t *selfTest) afterOpen() {
 	}
 	if t.controlURL != "" {
 		t.note("livingStarted")
-		t.living()
+		if t.living() {
+			t.safe()
+		}
 	}
 	t.finish("")
 }
@@ -272,7 +287,7 @@ func (t *selfTest) finish(failure string) {
 	var b strings.Builder
 	title := "First minute"
 	if t.controlURL != "" {
-		title = "First minute and the living vault"
+		title = "First minute, the living vault, and big and safe"
 	}
 	fmt.Fprintf(&b, "%s on %s/%s, as the user %s\n", title, runtime.GOOS, runtime.GOARCH, t.login)
 	for _, c := range checks {

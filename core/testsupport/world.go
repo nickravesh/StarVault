@@ -200,6 +200,27 @@ func (w *World) Star(id int64) error {
 	return nil
 }
 
+// Add creates a new small repo on GitHub, and stars it.
+func (w *World) Add(fullName string) (int64, error) {
+	if _, ok := w.Find(fullName); ok {
+		return 0, fmt.Errorf("%s exists", fullName)
+	}
+	if err := w.Git.Add(FixtureSpec{FullName: fullName, Commits: 2, Files: map[string]string{"README.md": "# " + fullName + "\n"}}); err != nil {
+		return 0, err
+	}
+	id := int64(1)
+	if ids := w.IDs(); len(ids) > 0 {
+		id = ids[len(ids)-1] + 1
+	}
+	r := &FakeRepo{ID: id, FullName: fullName, SizeKB: 30, DefaultBranch: "main", PushedAt: w.Now()}
+	w.mu.Lock()
+	w.repos[id] = r
+	w.mu.Unlock()
+	w.GH.Star(w.Login, r, w.Now())
+	w.note("add %s", fullName)
+	return id, nil
+}
+
 // Rename gives the repo a new name on GitHub and a new clone URL.
 func (w *World) Rename(id int64, to string) error {
 	_, name, err := w.repo(id)

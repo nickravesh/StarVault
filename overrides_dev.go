@@ -31,6 +31,10 @@ type devOverrides struct {
 	// moveCopy makes Move vault copy and verify even on the same volume
 	// (STARVAULT_MOVE_COPY=1), so the self-test covers the copy.
 	moveCopy bool
+	// diskExtra adds room to the disk's real free space
+	// (STARVAULT_DISK_EXTRA=100GB), so a small disk can allow the fake
+	// GitHub's "20 GB" repo, which is really a few KB.
+	diskExtra int64
 }
 
 func overrides() devOverrides {
@@ -41,6 +45,13 @@ func overrides() devOverrides {
 			log.Fatalf("STARVAULT_DISK_MARGIN: %v", err)
 		}
 		o.diskMargin = n
+	}
+	if m := os.Getenv("STARVAULT_DISK_EXTRA"); m != "" {
+		n, err := parseSize(m)
+		if err != nil {
+			log.Fatalf("STARVAULT_DISK_EXTRA: %v", err)
+		}
+		o.diskExtra = n
 	}
 	if ts := os.Getenv("STARVAULT_TIMESCALE"); ts != "" {
 		f, err := strconv.ParseFloat(ts, 64)
@@ -101,7 +112,12 @@ func (devAutostart) Enable() error {
 func (devAutostart) Disable() error { return nil }
 
 func newDisk(vaultPath string, o devOverrides) vault.Disk {
-	g := diskguard.New(vaultPath)
+	g := diskguard.NewWithStat(vaultPath, func(p string) (diskguard.Space, error) {
+		sp, err := diskguard.Stat(p)
+		sp.Free += o.diskExtra
+		sp.Total += o.diskExtra
+		return sp, err
+	})
 	if o.diskMargin > 0 {
 		g.WithMargin(o.diskMargin)
 	}

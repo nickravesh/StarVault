@@ -15,6 +15,7 @@
 //	curl "$STARVAULT_FAKE_CONTROL/branch?repo=spf13/cobra&name=feature"
 //	curl "$STARVAULT_FAKE_CONTROL/delete-branch?repo=spf13/cobra&name=feature"
 //	curl "$STARVAULT_FAKE_CONTROL/unstar?repo=spf13/cobra"   (and /star)
+//	curl "$STARVAULT_FAKE_CONTROL/add?repo=new/repo"         (a new repo, starred)
 //	curl "$STARVAULT_FAKE_CONTROL/rename?repo=spf13/cobra&to=spf13/cobra2"
 //	curl "$STARVAULT_FAKE_CONTROL/delete?repo=spf13/cobra"   (and /block?reason=dmca, /restore)
 //	curl "$STARVAULT_FAKE_CONTROL/log"
@@ -128,6 +129,14 @@ func control(w *testsupport.World) http.Handler {
 			return
 		}
 		name := r.FormValue("repo")
+		if action == "add" {
+			if _, err := w.Add(name); err != nil {
+				http.Error(rw, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			fmt.Fprintf(rw, "%s %s: done\n", action, name)
+			return
+		}
 		id, ok := w.Find(name)
 		if !ok {
 			http.Error(rw, fmt.Sprintf("no repo %q", name), http.StatusNotFound)

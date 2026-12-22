@@ -678,9 +678,9 @@ Phase 2 (the living vault) built §3.2, §3.6 (updates), §3.7 (the runaway guar
 | Counting downloads | Not specified | The summary line and the tray say "downloading" only for repos with **no copy yet** (`Counts.ToDownload`). Routine updates make kept repos *Updating* for a moment, and the line shouldn't flicker into a download state every time. |
 | App menu | Not specified | StarVault sets its own menu: the default Wails menu binds ⌘R to Reload, which would swallow Update now. The Repo menu has Update Now (⌘R), Update Everything Now (⇧⌘R), Pause Updates ▸ and Resume Updates. View has Activity (⌘Y). Settings is ⌘,. |
 | Settings (spec §1) | A Settings window with every section | A dialog with only the Behaviour section: keep updating with the window closed, start at login, notifications. The rest arrives with the features it controls (phase 3 added Vault; phase 4 adds the others). |
-| Context menu (spec §1) | Update now is also in the library's context menu | Not built yet: it arrives with bulk actions (phase 4). |
+| Context menu (spec §1) | Update now is also in the library's context menu | Built in phase 4, with bulk actions. |
 | Battery and metered networks (§3.8) | Defer downloads over 100 MB | Not built yet: phase 5, with the real-machine checks it needs (owner decision, 2026-12-21). |
-| Manual repos and GraphQL (§3.8) | Checked by id in batches | Not built yet: manual repos and the token are phase 4. |
+| Manual repos and GraphQL (§3.8) | Checked by id in batches | Built in phase 4, one conditional request per repo (§13). |
 
 **Development-only overrides** used to test all of this are compiled out of release builds; [configuration.md](../configuration.md) lists them. The important one is `STARVAULT_TIMESCALE`, which makes hours pass in minutes for the self-test and the soak.
 
@@ -693,7 +693,7 @@ Phase 3 (big and safe) built the rest of §3.3, §3.6 (maintenance), §3.7 and �
 | Moving within one volume (§3.9) | Copy and verify every time | One rename of the whole folder. It can't half-succeed, needs no space, and takes no time. Other volumes copy and verify as designed. |
 | Changes made while the vault moves (§3.9) | Not specified | Repos stay usable during the copy, so what each original looked like is recorded. A repo that changed is copied again before the commit, and anything that changed after that stays in the old folder and is named in Activity. Without this, deleting the old folder would delete the user's work. |
 | Cancelling a move (§3.9) | A cancelled move resumes from the last verified repo | An **interrupted** move resumes. **Cancel** ends the move and deletes what it copied, so no half vault is left on the other drive. |
-| `git worktree repair` after a move (§3.9, K10) | Run for opened preserved versions | Not needed yet: StarVault opens no preserved versions until phase 4. |
+| `git worktree repair` after a move (§3.9, K10) | Run for opened preserved versions | Built in phase 4, with opened versions. |
 | Repair (§3.6) | Refetch into the copy | Fetch into a clean scratch repository, then move the pack in. git refuses to refetch over a damaged object it already holds. The old packs go only when a repack has read every object from the new ones. |
 | Damage that can't be repaired (§3.6) | A `git.damaged` problem | A `damaged` count of its own, shown as Can't update. The problem columns are cleared by an update that succeeds, and an update doesn't repair older history. |
 | Checks and repacks (§3.6) | Routine work, class 4 | Class 4, but in memory only and one at a time, when nothing else runs. They don't count as operations, so the repo doesn't flicker to Updating, and anything else that wants the repo stops them. |
@@ -703,3 +703,29 @@ Phase 3 (big and safe) built the rest of §3.3, §3.6 (maintenance), §3.7 and �
 | Drive events (§3.2) | An OS event when a drive comes or goes | The reconciler checks for this vault's `vault.json` on every pass, and every 5 s while it's missing. That works the same on every system, and also catches a folder that was renamed or replaced. |
 | The vault lock (§3.9) | An OS lock, or a stale-lock rule | Both: the OS lock decides on one computer, and another computer's heartbeat is honoured for 5 minutes even if the OS lock is free, because network filesystems don't always pass locks on. |
 | Space limit and allowed repos (§3.7) | Not specified | Allowing one repo takes it past the limit without changing the limit. |
+
+## 13. Where phase 4 differs from this design
+
+Phase 4 (breadth) built the rest of §3.4 and §3.5, §3.8's token and hand-added repos, §5.2's README, opening and diagnostics controls, §6, and the command line from §7. As above, these are the places where the code chose differently, or settled something the text left open.
+
+| Topic | This design | What phase 4 does, and why |
+|---|---|---|
+| Checking hand-added repos (§3.8, ADR-006) | With a token, one GraphQL query for up to 100 repos | One conditional REST request per repo: daily, or hourly with a token. 5,000 requests an hour is plenty for repos added by hand, and it avoids a second API and storing node ids. Repos no longer starred, or from a profile no longer followed, are checked the same way, because no star list speaks for them either. |
+| Sharing the hourly budget (§3.8) | Not specified for several profiles | Each list gets a share of what's left this hour, so a long one doesn't starve the others. Lookups by id wait while less than a third is left. |
+| After you stop following a profile (spec §3.6) | Keep its repos, or remove them | Kept repos get a sidebar entry of their own, **No longer followed**, and go on updating (owner decision, 2026-12-22). Repos with no copy yet leave the library. The index keeps the profile and its memberships, so following it again brings everything back. |
+| Checking a pasted token (§5.2) | `/rate_limit` and `/user` | `/user` alone: its reply also carries the hourly limit, the expiry date and, for classic tokens, the scopes. GitHub doesn't say what a fine-grained token may do, so the warning about tokens that can write covers classic ones; for fine-grained ones, StarVault lists what to choose. |
+| A token GitHub refuses | Not specified | StarVault carries on without it, says so once, and tries it once more at the next launch, in case the refusal was a mistake. |
+| Deep pages of the library (assumption P3) | Keyset paging, if offset paging got slow | The ordered ids of a query are worked out once per revision and kept, and a page is a slice of them. Keyset paging can't jump when the scrollbar is dragged, and Select All needs the ids anyway. |
+| README text in Find (ADR-004) | In the index's FTS5 table | In a file of its own beside the index, `readme.db`, with only which words each README has. The index, and the snapshot of it in every vault, stay small, and the words can always be read again. Words of three letters or more are looked for. |
+| The README's frame (§5.2) | Content passed as `srcdoc` | Loaded from an address nobody can guess on the app's own handler, with its policy also in the response's headers. The sandbox and the policy are as designed. |
+| README links (§5.2) | Open externally | Each link is a number under the README's address, and opens in a small hidden frame inside it. The handler looks the number up, opens the browser and answers "no content". A webview has no hook for a link that leaves a sandboxed frame without scripts, and WebKit empties a frame whose own link is answered that way. |
+| README images and relative links (§5.2) | A handler that serves files from inside the repo | Images in the repo are embedded in the page, up to 2 MB each and 8 MB together, and relative links open the file on GitHub. So there's no file handler for hostile content to reach. Files are read through Go's `os.Root`, which no symlink can leave. |
+| Opened versions (§3.5) | `opened/<repo>@<time>/`, left out of backups and Spotlight | `opened/<repo>@<date>/`, as locked git worktrees, so git doesn't forget them while a drive is away. Leaving `staging/` and `opened/` out of backups and Spotlight is phase 5, with packaging. |
+| Closing an opened version | Not specified | Deletes its folder, and asks first if files in it were changed. Removing a repo closes its opened versions, and refuses if one holds the user's changes. |
+| New size limits (ADR-009) | Decided when a repo is first seen | A change in Settings → Advanced also applies to repos that have no copy yet and that the user hasn't decided about. Copies stay as they are. |
+| Openers (§7) | VS Code, JetBrains, Zed, Sublime Text | Those, plus Cursor, Windsurf, VSCodium and Android Studio, and one command of the user's own. Terminals are found the same way. Only macOS's Terminal has been tried by hand. |
+| Diagnostics (§6) | The last two log files | The last 200 lines, at most 40,000 characters: enough to see what happened, and short enough to read before copying it. |
+| Logs (§6) | One line per operation, with the repo's id | As designed, with times in UTC. The id is the index's, which means nothing outside this computer. |
+| The command line's socket (§3.4) | A Unix socket, or a named pipe on Windows | A Unix socket everywhere: Windows 10 and later have them, with no new dependency. If the data folder's path is too long for one, it goes into a private temporary folder, and a note in the data folder says where. |
+| The command line's program (ADR-001) | The same API over the socket | A separate small program, because a Windows app with a window can't print to the terminal that started it. Commands that only read go to the index directly, read-only, so they work while the app is closed. |
+| Starting offline (story 1.4) | "Start when online" | As designed. While GitHub can't be reached, the lookup tries again every 5 s. Pressing the button starts the vault when an answer arrives, and **Don't start** calls it off. |

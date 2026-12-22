@@ -30,19 +30,19 @@
 | G8 | Fetching a deleted or private repo over HTTPS returns **401** (a credential request), not 404. With prompts disabled, git fails with an authentication error. | Medium-high | Git **authentication failures on a public repo trigger the disappearance check** instead of counting as an ordinary failure. | Some gone repos would show *Can't update* for a day before the daily id check marks them Gone. | Clone a nonexistent repo with `GIT_TERMINAL_PROMPT=0` |
 | G9 | `pushed_at` changes on any push, including tag pushes and branch deletions. It may lag by minutes. | Medium | "Changed repos within the hour" covering tags and deletions | Tag and deletion changes wait for the daily check. That's the stated worst case (ADR-006). | Push a tag to a test repo and re-read `pushed_at` |
 | G10 | Anonymous git over HTTPS has no published limit. Four to eight concurrent clones from one address are tolerated. Throttling shows as 429, 5xx, or stalled transfers. | Medium-low | Starting concurrency (4) and the ceiling (8) | AIMD backs off on those signals, and low-speed timeouts catch stalls. A first run would just take longer. | Clone 200 small repos at 4, then 8, in parallel, and watch for errors |
-| G11 | A **fine-grained personal access token** with "Public repositories (read-only)" access and no extra permissions gives 5,000 requests an hour, and works with GraphQL `nodes(ids:)` for up to 100 repos per query. | Medium | The token offer (ADR-008), batched checks of manually added repos | Fall back to classic tokens with no scopes, which carry the same public read access. | Create such a token and call `/rate_limit` and a GraphQL `nodes` query |
+| G11 | A **fine-grained personal access token** with "Public repositories (read-only)" access and no extra permissions gives 5,000 requests an hour, and works with GraphQL `nodes(ids:)` for up to 100 repos per query. | Medium. **Not tried yet**: phase 4 ran against the fake GitHub only | The token offer (ADR-008). GraphQL isn't used after all: repos added by hand are checked one by one (system design §13) | Fall back to classic tokens with no scopes, which carry the same public read access. | E3, in phase 5: create such a token and call `/rate_limit` and `/user` |
 | G12 | Archived repos can't receive pushes until they're unarchived. | High | **Archived repos are checked weekly instead of daily.** Unarchiving changes `pushed_at` or `archived` in the star list. | One extra fetch a day per archived repo | — |
 
 ## 3. Git's behaviour (experiment E5)
 
 Owner decision: *"do what is best."* So the design avoids depending on any git behaviour that isn't documented. The remaining assumptions are documented features. They're verified by the phase 2 git fixture suite (`core/gitengine/*_test.go`), which replaces E5 as a separate experiment. Each test's comment says which assumption it confirms.
 
-**Phase 2 result (2026-12-17):** confirmed, with git 2.54 on macOS and the CI runners' git on Windows and Ubuntu. Two items wait for later phases: the bundled, pinned git itself (K1, phase 5) and the worktree assumption (K10), which nothing uses until preserved versions can be opened (phase 4). The pinned version must pass the same suite when it's chosen.
+**Phase 2 result (2026-12-17):** confirmed, with git 2.54 on macOS and the CI runners' git on Windows and Ubuntu. The bundled, pinned git itself (K1) waits for phase 5. The worktree assumption (K10) was confirmed in phase 4. The pinned version must pass the same suite when it's chosen.
 
 | # | Working assumption | Confidence | How the design uses it | Checked by (phase 2) |
 |---|---|---|---|---|
 | K1 | **StarVault always uses its own bundled, pinned git** (the current stable release when implementation starts), on every platform. It never uses the system git. | Decision | One tested version means no version matrix, no macOS install pop-ups, and predictable hardening. A hidden `git_path` override exists for distribution packagers. | `TestReleaseBuildRefusesSystemGit`: release builds refuse the system git. Development builds and tests use the system git and say so. Bundling: phase 5. |
-| K2 | The features needed exist in that version: `GIT_CONFIG_GLOBAL` (2.32+), `update-ref --stdin` transactions (2.27+), `fetch.fsck.<msg>` (2.20+), `worktree repair` (2.29+), `safe.directory` (2.35.2+). | High | — | **Confirmed** for everything phase 2 uses: every promotion test runs `update-ref --stdin`, and every test runs under StarVault's own global config with `safe.directory`. `worktree repair` is unused until phase 4. |
+| K2 | The features needed exist in that version: `GIT_CONFIG_GLOBAL` (2.32+), `update-ref --stdin` transactions (2.27+), `fetch.fsck.<msg>` (2.20+), `worktree repair` (2.29+), `safe.directory` (2.35.2+). | High | — | **Confirmed** for everything phase 2 uses: every promotion test runs `update-ref --stdin`, and every test runs under StarVault's own global config with `safe.directory`. `worktree repair` since phase 4: `TestRelinkVersion`. |
 | K3 | `--prune` only touches refs matching the fetch's destination refspec. Forced (`+`) refspecs update moved tags and rewritten branches. | High | The scratch `incoming` namespace observes deletions, rewrites and moved tags (ADR-005). | **Confirmed:** `TestUpdateFastForward`, `TestUpdateRewritePreservesAndKeepsFolder`, `TestMovedTag`, `TestDeletedTagAndUserTags` (the user's own tags survive pruning). |
 | K4 | Deleting `foo` and creating `foo/bar` in the *same* ref transaction may fail. | Medium | **Not relied on:** promotion always uses two ordered transactions. The first creates preserved refs and applies deletes and updates. The second creates new refs. A crash between them is safe, because the next pass creates the missing refs. | **Confirmed not relied on:** `TestDeletedBranchThenNestedBranch`, and `TestKillAtEveryStep` kills promotion after each step, including between the two transactions. |
 | K5 | A killed fetch leaves no partial refs, and its half-downloaded pack is discarded. So progress survives only per completed fetch. | High | Large repos deepen in steps (by date, a year at a time), so an interruption loses at most one step. | **Confirmed:** `TestKilledFetchLeavesNoPartialRefs`, `TestCancelKillsClone`. |
@@ -50,7 +50,7 @@ Owner decision: *"do what is best."* So the design avoids depending on any git b
 | K7 | `fetch.fsck.<msg-id>=ignore` downgrades named legacy problems (such as `badTimezone`, `missingSpaceBeforeDate` and `zeroPaddedFilemode`) while other checks stay fatal, including the security-relevant `.git` path and `.gitmodules` checks. | Medium | Old repos still archive without weakening safety (system design §3.6). | **Confirmed:** `TestLegacyCommitsStillDownload` (a commit with a bad timezone and no space before the date downloads; without the setting git refuses it) and `TestFsckRejectsDotGit` (a `.git` tree entry is still refused). |
 | K8 | `safe.directory` is honoured only in global or system config. Repos on exFAT or NTFS external drives can look as if another user owns them. | Medium-high | `GIT_CONFIG_GLOBAL` points to **StarVault's own config file**, which holds the hardening defaults and `safe.directory` for the vault. The user's global config is never read, except for the allowlisted transport keys. | **Confirmed** for StarVault's own config: `TestHardeningOverridesRepoConfig`, `TestHostileConfigDuringUpdate`, `TestEnvironmentIsAllowlisted`. Drives owned by another user: E6 (phase 5). |
 | K9 | Unreachable objects are removed only by gc and prune, which StarVault disables (`gc.auto=0`, `gc.pruneExpire=never`). | High | Preserved commits are safe as long as their refs exist. | **Confirmed:** `TestUpdateRewritePreservesAndKeepsFolder` runs `gc --auto` and the old commit stays. The soak (`tools/soak`) checks that every commit ever seen in a vault's refs stays reachable. |
-| K10 | Worktrees store absolute paths and need `git worktree repair` after a move. | High | Run after Move vault (system design §3.9). | Not yet used: StarVault makes no worktrees until it opens preserved versions (phase 4). |
+| K10 | Worktrees store absolute paths and need `git worktree repair` after a move. | High | Run after Move vault and Move folder (system design §3.9). | **Confirmed** (phase 4): `TestRelinkVersion` moves the repo and the opened version, and repair connects them again. |
 
 ## 4. Platform
 
@@ -58,8 +58,8 @@ Owner decision: *"do what is best."* So the design avoids depending on any git b
 |---|---|---|---|---|---|
 | P1 | **Wails v3 is ready** for production: tray, multiple windows, hide on close, notifications, and native dialogs on macOS, Windows and Linux. | **Owner-confirmed. Checked on macOS (2026-12-10), and on Windows and Ubuntu in CI (2026-12-11)** (Wails v3.1.0, see §7). Every automatic check passes on all three. Phase 2 built the tray, hide on close, start at login and notifications on it (§8). | ADR-002 (no fallback stack) | Fill gaps with Go libraries behind the same interfaces, never a different stack | Runs in CI on every push (`tools/wailscheck`). Still by hand: KDE, and what needs a person (phase 5) |
 | P2 | On Linux the tray uses StatusNotifierItem. KDE, Cinnamon, XFCE (with its plugin) and GNOME with the AppIndicator extension show it. Stock GNOME doesn't. | Medium-high | The no-tray fallback (ADR-001) | The fallback already covers the "no tray" case. | CI's Ubuntu has no tray host: creating the tray logs "org.kde.StatusNotifierWatcher was not provided" and the app carries on, so the app can't assume a tray exists. **Phase 2:** StarVault asks D-Bus whether `org.kde.StatusNotifierWatcher` has an owner before making a tray (`shell_linux.go`). Without one, closing the window minimises it instead of hiding it, so the app never disappears. Still to run on stock Ubuntu, Fedora and KDE desktops. |
-| P3 | `modernc.org/sqlite` includes FTS5, and handles 10,000 rows within the 30 ms Find budget. | **Confirmed on macOS** (§7): worst prefix search 2.9 ms over 10,000 rows | Find (ADR-004) | Use a trigram table or an in-memory index, behind the same query API | Phase 1 integration checklist |
-| P4 | Linux desktops with GNOME Keyring or KWallet (5.97+) provide Secret Service. Minimal setups often don't. | Medium | Token storage (ADR-008) | Already designed: no plaintext fallback, the token lasts for the session only | Phase 5 Linux test matrix |
+| P3 | `modernc.org/sqlite` includes FTS5, and handles 10,000 rows within the 30 ms Find budget. | **Confirmed on macOS** (§7, §10): 2.9 ms at worst over 10,000 rows, 18.3 ms with their READMEs | Find (ADR-004) | Use a trigram table or an in-memory index, behind the same query API | Phase 1 integration checklist |
+| P4 | Linux desktops with GNOME Keyring or KWallet (5.97+) provide Secret Service. Minimal setups often don't. | Medium | Token storage (ADR-008) | Already designed: no plaintext fallback, the token lasts for the session only | **Built in phase 4.** CI runs `TestSystemSecret` against a real GNOME Keyring on Ubuntu, and against the Keychain and Credential Manager. KWallet: phase 5 Linux test matrix |
 | P5 | Cloud-synced folders can be detected by path:<br>macOS `~/Library/Mobile Documents/` and `~/Library/CloudStorage/`;<br>Windows OneDrive environment variables and known folders;<br>Linux `~/Dropbox`.<br>Network volumes can be detected by filesystem type (smbfs, nfs, cifs, webdav, fuse.sshfs). | Medium | The cloud and network folder warning (system design §5.2) | A missed folder only means a missing warning. The index is local regardless (ADR-004). | **Built in phase 3** (`core/platform/folderkind.go`), with unit tests of the paths and of Linux mount types. Not yet seen on a real synced folder or network drive: E6, phase 5. See §9. |
 | P6 | A bundled git signed with the hardened runtime passes macOS notarisation, as in other apps that bundle git. | Medium-high | Phase 5 packaging | Sign each binary separately, with entitlements | E7, during phase 5 |
 | P7 | Shipping git as a separate executable, with its licence and a source offer, satisfies GPL-2.0 next to StarVault's GPL-3.0. | High | ADR-003 (owner-approved) | — | A licence check before release |
@@ -92,7 +92,7 @@ Run on 2026-12-10 with a throwaway harness (not committed): Wails v3.1.0, Go 1.2
 | Notifications | The service starts inside a bundle and fails outside one ("notifications require a valid bundle identifier"), so dev runs need the bundle too. Permission wasn't requested, to avoid a system prompt. Delivery is checked in phase 2. |
 | Launch at login | API present (`AutostartManager`). Checked in phase 2. |
 | Native folder dialog | API present (`Dialog.OpenFile().CanChooseDirectories(true)`). Exercised by **Change…** on the welcome screen. |
-| Dropping a URL | The page's drop handler receives `text/uri-list`. A real drag from a browser still needs a manual check (phase 4, Add repos). |
+| Dropping a URL | The page's drop handler receives `text/uri-list`. A real drag from a browser still needs a manual check. |
 | SQLite FTS5 | **Pass.** 10,000 rows inserted in 52 ms. Worst prefix search 2.9 ms. A 60-row page at offset 5,000 took 4.6 ms. |
 | 10,000-row virtual list | **Pass.** Scrolling end to end in 3 s: median frame 17 ms, 95th percentile 18 ms, no frames over 50 ms. First rows painted 78 ms after the page asked. |
 | Sandboxed README frame | **Pass.** With `sandbox=""` and `srcdoc`, the frame's script didn't run, and the parent couldn't reach the frame's document. |
@@ -115,7 +115,7 @@ The harness is now committed as `tools/wailscheck` and runs in GitHub Actions on
 | SQLite FTS5 on the real index | **Pass.** Slowest Find 15.8 ms; a page at offset 5,000 took 28.4 ms | **Pass.** 11.7 ms; 23.5 ms |
 | 10,000-row list | **Pass.** First rows 19 ms; frames p50 16 ms, p95 16 ms | **Pass.** 39 ms; p50 8 ms, p95 16 ms |
 
-Find stays well under its 30 ms budget, but a library page deep in a 10,000-row list (offset paging) comes close to 30 ms on the Windows runner. That's worth keyset paging when big lists arrive (phase 4).
+Find stays well under its 30 ms budget, but a library page deep in a 10,000-row list (offset paging) comes close to 30 ms on the Windows runner. Phase 4 replaced offset paging with a kept list of ids (§10).
 
 The same CI job also runs the first minute end to end in the real app against the fake GitHub. Start → first Safe repo took 0.5 s on Ubuntu and 1.0 s on Windows. On Windows it found a bug: Return pressed before the selected repo's details had loaded was ignored. Return now waits for them.
 
@@ -152,3 +152,41 @@ Run on 2026-12-21 on macOS 27.2 (Apple silicon), and on 2026-12-22 in CI on Wind
 - **The system Trash** is tested only in CI (`STARVAULT_TEST_TRASH=1`), so nobody's own Trash is filled. It passes on Windows and Ubuntu in CI, and passed on macOS 27.2 on 2026-12-22, run once by hand with the owner's OK.
 
 **Not checked:** a real external drive being unplugged, two real computers sharing a vault, and vaults on exFAT, SMB or synced folders. These are E6, in phase 5.
+
+## 10. Phase 4 results
+
+Run on 2026-12-22 on macOS 27.2 (Apple silicon), against the fake GitHub. **CI hasn't run for this branch yet**, so nothing here is confirmed on Windows or Linux.
+
+**Every story in [01-experience.md](01-experience.md) was walked.** "Self-test" means a step of it in the real window, which CI repeats. "By eye" means looked at in the app, in a browser through Wails' server mode.
+
+| Story | How it was walked | Result |
+|---|---|---|
+| 1.1 A pasted profile address, the count, the folder and the space it takes | By eye | Works. The address becomes the name. Found here: it used to stay an address. **The avatar hasn't been seen**: the fake GitHub's picture address doesn't load, so the line shows without one. |
+| 1.1 Start, rows streaming in, the smallest first, Return opens the first Safe repo | Self-test, timed | First Safe repo after 0.3 s, opened after 1.0 s, on this Mac |
+| 1.1 The current-version-only banner, a very large repo waiting, "You can close this window" | By eye, self-test | Works. The line says only that the window can be closed, not that StarVault stays in the menu bar; the sheet at the first close says that. |
+| 1.1 The first-close sheet | By hand in phase 2 | Works |
+| 1.2 New stars arrive on their own | Self-test, `TestNewStarsAndPushesArriveWithinTheHour` | Works |
+| 1.2 Find offline, the README, opening in an editor or a terminal | Self-test, by eye | Works. Find also looks in READMEs. |
+| 1.3 A repo disappears: one notification, the filter, the reason, asking before it's removed | Self-test | Works. The repo's name is in the notification's body, not its title (system design §5.2). |
+| 1.3 A rewritten history, Switch to GitHub's version, opening the preserved version | Self-test | Works |
+| 1.3 A second profile, with what the vault already has said first; both sources in the detail pane | Self-test, by eye | Works |
+| 1.3 Adding repos by address, and by dropping a link | Self-test | Works with a made-up drop. **A real drag from a browser needs a person.** |
+| 1.4 A mistyped username | By eye | Works |
+| 1.4 Offline on first run | Self-test, by eye | Works. Found here: **Start when online** had never been built. |
+| 1.4 GitHub's anonymous limit, and the offer of a token | `TestRateLimitedListingKeepsDownloading`, `TestShortBudgetReadsRoundRobin`, `TestTokenNotices`; the token itself in the self-test | Works against the fake. The real token page and limits are E3, in phase 5. |
+| 1.4 A nearly full disk | `TestDiskMarginPausesAndResumes`, `TestDiskWatchStopsOperations` | Works |
+| 1.4 The vault's drive unplugged | Self-test, by hiding the vault | Works. A real drive is E6, in phase 5. |
+| 1.4 Quitting in the middle of a download | `TestQuitMidDownloadAndResume` | Works. The download starts again; it isn't resumed part-way. |
+| 1.4 An edited copy, and Show changes | Self-test | Works |
+| 1.4 A repo that keeps failing | `TestCantUpdateIsAnnouncedOnce`, `TestTryAgainIgnoresTheRetryWait` | Works |
+| 1.4 Remove, Undo, Restore | Self-test | Works |
+
+**The rest:**
+
+- **Worktrees (K10):** confirmed with git 2.54. An opened version follows Move vault and Move folder, and a rebuilt index finds the ones that were open.
+- **Hostile READMEs:** the corpus in `core/readme/testdata/attacks.md` comes out with nothing that runs or loads. READMEs built to be slow stop being parsed after a second.
+- **Library and Find speed (P3):** with 10,000 repos and their READMEs, the slowest Find took 18.3 ms and a page at row 5,000 took 3.7 ms, against a budget of 30 ms.
+- **The token's stores (P4)** are tested only in CI, so nobody's own Keychain is touched.
+- **The command line** works beside the app and after it quits. Its socket on Windows is untested until CI runs.
+
+**Not checked:** a token made on the real GitHub (G11), a real avatar, terminals other than macOS's own, and the save dialog of Export Activity, which the self-test answers by itself.

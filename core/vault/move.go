@@ -88,7 +88,9 @@ func (s *Service) MoveVault(ctx context.Context, dest string) *domain.Problem {
 	// Another volume: copy and verify, in the background.
 	need, _ := v.db.VaultBytes(ctx)
 	need += 64 << 20 // .starvault: the index snapshot, the Removed area's records
-	if sp, margin, _, err := s.cfg.NewDisk(existingParent(clean)).Status(); err == nil && sp.Free-margin < need {
+	there := s.cfg.NewDisk(existingParent(clean))
+	there.SetMargin(v.advanced().DiskMargin)
+	if sp, margin, _, err := there.Status(); err == nil && sp.Free-margin < need {
 		v.setMode("", "")
 		return domain.NewProblem(domain.CodeDiskMargin, domain.ScopeInput,
 			fmt.Sprintf("There isn't room for the vault there: it needs about %s, and %s is free.", humanBytes(need), humanBytes(max(sp.Free-margin, 0))), clean)

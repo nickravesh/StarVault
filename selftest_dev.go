@@ -50,6 +50,7 @@ type selfTest struct {
 	errors       []string
 	notified     []string
 	choose       string // what the folder dialog answers
+	saveAs       string // what the save dialog answers
 	pages        map[int]chan string
 	livingChecks []check
 	finished     bool
@@ -172,6 +173,16 @@ func (t *selfTest) chosen() string {
 	return t.choose
 }
 
+// saveTo answers the native save dialog.
+func (t *selfTest) saveTo() string {
+	if t == nil {
+		return ""
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.saveAs
+}
+
 // opener records Open instead of launching an editor on the test machine.
 func (t *selfTest) opener(o vault.Opener) vault.Opener {
 	if t == nil {
@@ -230,7 +241,9 @@ func (o testOpener) Open(_, dir string) error {
 	return nil
 }
 
-func (o testOpener) Reveal(string) error { return nil }
+func (o testOpener) Run(c platform.Command, dir string) error { return o.Open(c.Program, dir) }
+func (o testOpener) Terminal(string, string) error            { return nil }
+func (o testOpener) Reveal(string) error                      { return nil }
 
 // afterOpen ends the first minute: on to the living vault, or the results.
 func (t *selfTest) afterOpen() {

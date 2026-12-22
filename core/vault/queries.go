@@ -12,7 +12,6 @@ import (
 	"starvault/core/domain"
 	"starvault/core/github"
 	"starvault/core/index"
-	"starvault/core/platform"
 )
 
 // Summary is everything the summary line and sidebar need.
@@ -228,21 +227,13 @@ func (s *Service) keptPath(ctx context.Context, id int64) (string, *domain.Probl
 	return rv.Path, nil
 }
 
-// Openers lists the apps a repo can be opened with.
-func (s *Service) Openers() []platform.Opener {
-	return s.cfg.Opener.Openers()
-}
-
 // Open opens a kept repo with an opener from Openers.
 func (s *Service) Open(ctx context.Context, id int64, opener string) *domain.Problem {
 	path, prob := s.keptPath(ctx, id)
 	if prob != nil {
 		return prob
 	}
-	if err := s.cfg.Opener.Open(opener, path); err != nil {
-		return domain.NewProblem(domain.CodeOpenFailed, domain.ScopeRepo, "StarVault couldn't open that app.", err.Error())
-	}
-	return nil
+	return s.openFolder(opener, path)
 }
 
 // Reveal shows a kept repo's folder in the file manager.

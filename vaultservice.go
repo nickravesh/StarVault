@@ -3,13 +3,17 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 
+	"starvault/core/applog"
 	"starvault/core/domain"
 	"starvault/core/gitengine"
 	"starvault/core/github"
@@ -43,6 +47,7 @@ type VaultService struct {
 	test  *selfTest // the development self-test; nil otherwise
 
 	readmes *readme.Server
+	logs    *applog.File // nil if the log couldn't be opened
 }
 
 // newVaultService returns the service with what the window's handler needs
@@ -64,6 +69,7 @@ func (s *VaultService) ServiceStartup(ctx context.Context, _ application.Service
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return err
 	}
+	logger := s.startLog(filepath.Join(dataDir, "logs"))
 	ov := overrides()
 	gh := github.New(github.Options{BaseURL: ov.githubAPI, UserAgent: "StarVault/" + version})
 	cfg := vault.Config{
@@ -74,6 +80,11 @@ func (s *VaultService) ServiceStartup(ctx context.Context, _ application.Service
 		Opener:   s.test.opener(systemOpener{}),
 		Notifier: s.test.notifier(&osNotifier{}),
 		Secrets:  newSecrets(),
+		Log:      logger,
+		Version:  version,
+	}
+	if s.logs != nil {
+		cfg.LogTail = s.logs.Tail
 	}
 	ov.apply(&cfg)
 	s.svc = vault.New(cfg)
@@ -93,13 +104,34 @@ func (s *VaultService) ServiceStartup(ctx context.Context, _ application.Service
 	return nil
 }
 
+// startLog opens StarVault's log and sends Go's own log lines there too. A
+// log that can't be written never stops the app.
+func (s *VaultService) startLog(dir string) *slog.Logger {
+	f, err := applog.Open(dir, applog.MaxBytes, applog.Keep)
+	if err != nil {
+		log.Printf("no log: %v", err)
+		return nil
+	}
+	s.logs = f
+	l := applog.New(f)
+	// The log first: a Windows app has no standard error to write to.
+	log.SetOutput(io.MultiWriter(applog.Lines(l), os.Stderr))
+	l.Info("started", "version", version, "system", platform.OSVersion(), "arch", runtime.GOARCH)
+	return l
+}
+
 // ServiceShutdown stops all work. Downloads in flight are abandoned
 // cleanly and resume at next launch.
 func (s *VaultService) ServiceShutdown() error {
 	if s.svc == nil {
 		return nil
 	}
-	return s.svc.Close()
+	err := s.svc.Close()
+	if s.logs != nil {
+		log.SetOutput(os.Stderr)
+		s.logs.Close()
+	}
+	return err
 }
 
 // fail turns a possibly-nil problem into an error without the typed-nil trap.
@@ -178,6 +210,39 @@ func (s *VaultService) ChooseFolder(current string) (string, error) {
 		return "", nil
 	}
 	return path, err
+}
+
+// SaveActivity asks where to save an export of Activity, and writes it
+// there. The window has the words, so it makes the text. It returns the
+// file's path, or "" if the user cancels.
+func (s *VaultService) SaveActivity(text string) (string, error) {
+	path := s.test.saveTo()
+	if path == "" {
+		d := s.app.Dialog.SaveFile().
+			SetFilename("StarVault activity "+time.Now().Format(time.DateOnly)+".csv").
+			AddFilter("Spreadsheet (CSV)", "*.csv").
+			CanCreateDirectories(true).
+			SetButtonText("Export")
+		if w := s.app.Window.Current(); w != nil {
+			d = d.AttachToWindow(w)
+		}
+		var err error
+		if path, err = d.PromptForSingleSelection(); errors.Is(err, context.Canceled) || (err == nil && path == "") {
+			return "", nil
+		} else if err != nil {
+			return "", err
+		}
+	}
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		return "", domain.NewProblem(domain.CodeInvalidPath, domain.ScopeInput, "StarVault couldn't save the file there.", err.Error())
+	}
+	return path, nil
+}
+
+// Diagnostics returns a report about StarVault for the user to look at and
+// copy; names says whether to include the names of repos and profiles.
+func (s *VaultService) Diagnostics(ctx context.Context, names bool) string {
+	return s.svc.Diagnostics(ctx, names)
 }
 
 // CreateVault creates a vault keeping login's stars and starts downloading.
@@ -328,6 +393,11 @@ func (s *VaultService) Repo(ctx context.Context, id int64) (vault.RepoView, erro
 // Openers lists the apps a repo can be opened with, preferred first.
 func (s *VaultService) Openers() []platform.Opener {
 	return s.svc.Openers()
+}
+
+// Terminals lists the terminals found on this computer, preferred first.
+func (s *VaultService) Terminals() []platform.Opener {
+	return s.svc.Terminals()
 }
 
 // Open opens a kept repo with an opener.
@@ -506,7 +576,7 @@ func (s *VaultService) Settings() vault.Settings {
 	return s.svc.Settings()
 }
 
-// UpdateSettings changes the Behaviour settings. Start at login is
+// UpdateSettings changes this computer's settings. Start at login is
 // registered with the OS here.
 func (s *VaultService) UpdateSettings(patch vault.SettingsPatch) (vault.Settings, error) {
 	st, prob := s.svc.UpdateSettings(patch)
@@ -514,6 +584,12 @@ func (s *VaultService) UpdateSettings(patch vault.SettingsPatch) (vault.Settings
 		s.shell.applyAutostart(st.StartAtLogin)
 	}
 	return st, fail(prob)
+}
+
+// SetAdvanced changes the vault's advanced settings.
+func (s *VaultService) SetAdvanced(ctx context.Context, patch vault.AdvancedPatch) (vault.Advanced, error) {
+	a, prob := s.svc.SetAdvanced(ctx, patch)
+	return a, fail(prob)
 }
 
 // AnswerFirstClose records the first-close sheet's answer (spec §3.1):
@@ -572,4 +648,8 @@ type systemOpener struct{}
 func (systemOpener) Openers() []platform.Opener { return platform.Openers() }
 func (systemOpener) Open(id, dir string) error  { return platform.Open(id, dir) }
 func (systemOpener) Reveal(path string) error   { return platform.Reveal(path) }
-func (systemOpener) Terminal(dir string) error  { return platform.OpenTerminal(dir) }
+func (systemOpener) Terminals() []platform.Opener {
+	return platform.Terminals()
+}
+func (systemOpener) Run(c platform.Command, dir string) error { return c.Run(dir) }
+func (systemOpener) Terminal(id, dir string) error            { return platform.OpenTerminal(id, dir) }

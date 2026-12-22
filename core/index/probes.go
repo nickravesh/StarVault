@@ -86,7 +86,7 @@ func (db *DB) LookedUp(ctx context.Context, repoID int64, u *domain.UpstreamRepo
 	rev, err := db.write(ctx, func(tx *sql.Tx) (bool, error) {
 		changed := false
 		if u != nil {
-			up, err := upsertRepo(ctx, tx, *u, now)
+			up, err := db.upsertRepo(ctx, tx, *u, now)
 			if err != nil {
 				return false, err
 			}

@@ -96,10 +96,18 @@ func (v *openVault) startUpkeep(u index.Upkeep) bool {
 	}
 	v.active[u.RepoID] = j
 	v.mu.Unlock()
+	kind, began := "check", time.Now()
+	if !u.Verify {
+		kind = "repack"
+	}
 	v.wg.Add(1)
 	go func() {
 		defer v.wg.Done()
 		defer func() {
+			if ctx.Err() != nil {
+				v.ended(u.RepoID, outcomeCancelled, nil)
+			}
+			v.logOp(kind, u.RepoID, j, began)
 			j.cancel()
 			v.mu.Lock()
 			delete(v.active, u.RepoID)

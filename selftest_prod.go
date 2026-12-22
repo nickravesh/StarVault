@@ -14,11 +14,13 @@ type selfTest struct{}
 
 func startSelfTest(*application.App, *application.WebviewWindow, *VaultService) {}
 
-func (*selfTest) note(string)                        {}
-func (*selfTest) windowError(string)                 {}
-func (*selfTest) pageDone(string) bool               { return false }
-func (*selfTest) folder() string                     { return "" }
-func (*selfTest) chosen() string                     { return "" }
+func (*selfTest) note(string)          {}
+func (*selfTest) windowError(string)   {}
+func (*selfTest) pageDone(string) bool { return false }
+func (*selfTest) folder() string       { return "" }
+func (*selfTest) chosen() string       { return "" }
+func (*selfTest) saveTo() string       { return "" }
+
 func (*selfTest) opener(o vault.Opener) vault.Opener { return o }
 
 func (*selfTest) browser(open func(string) error) func(string) error { return open }

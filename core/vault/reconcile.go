@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"starvault/core/diskguard"
@@ -31,6 +32,10 @@ type job struct {
 	// adds is what a download is expected to add to the vault, for the
 	// space limit.
 	adds int64
+	// For the log: what it received so far, how it ended, and why.
+	bytes   atomic.Int64
+	outcome string
+	problem *domain.Problem
 }
 
 // kick asks the reconciler for a pass soon.
@@ -372,14 +377,17 @@ func (v *openVault) start(w index.Work, class int, now time.Time) bool {
 	if kind == "download" {
 		adds = domain.EstimateDiskBytes(w.SizeKB, w.History)
 	}
-	v.active[w.RepoID] = &job{cancel: cancel, class: class, kind: kind, adds: adds}
+	j := &job{cancel: cancel, class: class, kind: kind, adds: adds}
+	v.active[w.RepoID] = j
 	v.mu.Unlock()
+	began := time.Now()
 	v.wg.Add(1)
 	go func() {
 		defer v.wg.Done()
 		defer res.Release()
 		go v.watchDisk(jctx, cancelCause)
 		defer func() {
+			v.logOp(kind, w.RepoID, j, began)
 			v.mu.Lock()
 			if j, ok := v.active[w.RepoID]; ok {
 				j.cancel()
@@ -517,6 +525,7 @@ func (v *openVault) setProblem(p *domain.Problem) {
 	v.problem = p
 	v.mu.Unlock()
 	if !same {
+		v.s.logProblem("vault problem", p)
 		rev, _ := v.db.Revision(context.Background())
 		v.s.changed(rev)
 	}

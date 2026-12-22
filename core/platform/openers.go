@@ -7,26 +7,51 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strings"
 )
 
 // Opener is an app that can open a repo folder. The list is closed: the UI
-// passes an id from it, never a command (system design §3.4).
+// passes an id from it, never a command (system design §3.4). The one
+// exception is the user's own command, from Settings (command.go).
 type Opener struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 }
 
-type editor struct {
+// app is an editor or a terminal StarVault knows how to find.
+type app struct {
 	id, name string
-	macApp   string // app bundle name on macOS
-	cli      string // command on PATH elsewhere
+	mac      []string // app bundle names on macOS
+	cli      []string // commands on PATH elsewhere, and in jetbrainsDirs
+	// args are what to run it with; {path} is the folder. Without any, the
+	// folder is the only argument.
+	args []string
+	// fresh starts a new copy of a macOS app: these take a folder only from
+	// their command line, which a running copy never sees.
+	fresh bool
+	// console marks a Windows console program, which needs a console
+	// window to run in.
+	console bool
 }
 
-var editors = []editor{
-	{"vscode", "Visual Studio Code", "Visual Studio Code", "code"},
-	{"cursor", "Cursor", "Cursor", "cursor"},
-	{"zed", "Zed", "Zed", "zed"},
-	{"sublime", "Sublime Text", "Sublime Text", "subl"},
+var editors = []app{
+	{id: "vscode", name: "Visual Studio Code", mac: []string{"Visual Studio Code"}, cli: []string{"code"}},
+	{id: "cursor", name: "Cursor", mac: []string{"Cursor"}, cli: []string{"cursor"}},
+	{id: "zed", name: "Zed", mac: []string{"Zed"}, cli: []string{"zed", "zeditor"}},
+	{id: "sublime", name: "Sublime Text", mac: []string{"Sublime Text"}, cli: []string{"subl"}},
+	{id: "windsurf", name: "Windsurf", mac: []string{"Windsurf"}, cli: []string{"windsurf"}},
+	{id: "vscodium", name: "VSCodium", mac: []string{"VSCodium"}, cli: []string{"codium"}},
+	{id: "idea", name: "IntelliJ IDEA", mac: []string{"IntelliJ IDEA", "IntelliJ IDEA Ultimate", "IntelliJ IDEA CE", "IntelliJ IDEA Community Edition"}, cli: []string{"idea", "idea64"}},
+	{id: "goland", name: "GoLand", mac: []string{"GoLand"}, cli: []string{"goland", "goland64"}},
+	{id: "pycharm", name: "PyCharm", mac: []string{"PyCharm", "PyCharm Professional Edition", "PyCharm CE", "PyCharm Community Edition"}, cli: []string{"pycharm", "pycharm64"}},
+	{id: "webstorm", name: "WebStorm", mac: []string{"WebStorm"}, cli: []string{"webstorm", "webstorm64"}},
+	{id: "rustrover", name: "RustRover", mac: []string{"RustRover"}, cli: []string{"rustrover", "rustrover64"}},
+	{id: "clion", name: "CLion", mac: []string{"CLion"}, cli: []string{"clion", "clion64"}},
+	{id: "phpstorm", name: "PhpStorm", mac: []string{"PhpStorm"}, cli: []string{"phpstorm", "phpstorm64"}},
+	{id: "rubymine", name: "RubyMine", mac: []string{"RubyMine"}, cli: []string{"rubymine", "rubymine64"}},
+	{id: "rider", name: "Rider", mac: []string{"Rider"}, cli: []string{"rider", "rider64"}},
+	{id: "studio", name: "Android Studio", mac: []string{"Android Studio"}, cli: []string{"studio", "studio64", "android-studio"}},
 }
 
 // SystemOpener opens the folder with the system's default app.
@@ -44,39 +69,107 @@ func systemName() string {
 }
 
 // Openers lists the editors found on this machine, then the system opener.
-func Openers() []Opener {
-	var out []Opener
-	for _, e := range editors {
-		if _, ok := e.locate(); ok {
-			out = append(out, Opener{ID: e.id, Name: e.name})
+func Openers() []Opener { return append(found(editors), SystemOpener) }
+
+// Terminals lists the terminals found on this machine, the usual one first.
+func Terminals() []Opener { return found(terminals()) }
+
+func found(apps []app) []Opener {
+	out := []Opener{}
+	for _, a := range apps {
+		if _, ok := a.locate(); ok {
+			out = append(out, Opener{ID: a.id, Name: a.name})
 		}
 	}
-	return append(out, SystemOpener)
+	return out
 }
 
 // macAppDirs are where macOS apps are installed.
 func macAppDirs() []string {
-	dirs := []string{"/Applications"}
+	dirs := []string{"/Applications", "/Applications/Utilities", "/System/Applications/Utilities"}
 	if home, err := os.UserHomeDir(); err == nil {
 		dirs = append(dirs, filepath.Join(home, "Applications"))
 	}
 	return dirs
 }
 
-// locate returns how to launch the editor: an app bundle path on macOS,
+// jetbrainsDirs are where JetBrains Toolbox and its apps' own installers
+// put their commands, which aren't always on PATH.
+func jetbrainsDirs() []string {
+	var dirs []string
+	switch runtime.GOOS {
+	case "windows":
+		if d := os.Getenv("LOCALAPPDATA"); d != "" {
+			dirs = append(dirs, filepath.Join(d, "JetBrains", "Toolbox", "scripts"))
+			m, _ := filepath.Glob(filepath.Join(d, "Programs", "*", "bin"))
+			dirs = append(dirs, m...)
+		}
+		if d := os.Getenv("ProgramFiles"); d != "" {
+			m, _ := filepath.Glob(filepath.Join(d, "JetBrains", "*", "bin"))
+			slices.Reverse(m) // the newest version first
+			dirs = append(dirs, m...)
+			dirs = append(dirs, filepath.Join(d, "Android", "Android Studio", "bin"))
+		}
+	case "linux":
+		if home, err := os.UserHomeDir(); err == nil {
+			dirs = append(dirs, filepath.Join(home, ".local", "share", "JetBrains", "Toolbox", "scripts"))
+		}
+	}
+	return dirs
+}
+
+// locate returns how to launch the app: an app bundle path on macOS,
 // otherwise a command path.
-func (e editor) locate() (string, bool) {
+func (a app) locate() (string, bool) {
 	if runtime.GOOS == "darwin" {
-		for _, d := range macAppDirs() {
-			p := filepath.Join(d, e.macApp+".app")
-			if st, err := os.Stat(p); err == nil && st.IsDir() {
-				return p, true
+		for _, name := range a.mac {
+			for _, d := range macAppDirs() {
+				p := filepath.Join(d, name+".app")
+				if st, err := os.Stat(p); err == nil && st.IsDir() {
+					return p, true
+				}
 			}
 		}
 		return "", false
 	}
-	p, err := exec.LookPath(e.cli)
-	return p, err == nil
+	for _, c := range a.cli {
+		if p, err := exec.LookPath(c); err == nil {
+			return p, true
+		}
+	}
+	for _, d := range jetbrainsDirs() {
+		for _, c := range a.cli {
+			if p, err := exec.LookPath(filepath.Join(d, c)); err == nil {
+				return p, true
+			}
+		}
+	}
+	return "", false
+}
+
+// open opens dir with the app at loc.
+func (a app) open(loc, dir string) error {
+	args := withPath(a.args, dir)
+	if runtime.GOOS != "darwin" {
+		// Only a terminal that isn't told the folder starts in it. Windows
+		// looks for programs in the folder it's in, and this one is
+		// somebody else's.
+		switch {
+		case a.console:
+			return startConsole(loc, dir, args...)
+		case a.args != nil && !slices.ContainsFunc(a.args, func(s string) bool { return strings.Contains(s, pathMark) }):
+			return startIn(dir, loc, args...)
+		}
+		return start(loc, args...)
+	}
+	switch {
+	case len(a.args) == 0:
+		return start("open", "-a", loc, dir)
+	case a.fresh:
+		return start("open", append([]string{"-n", "-a", loc, "--args"}, args...)...)
+	default:
+		return start("open", append([]string{"-a", loc, "--args"}, args...)...)
+	}
 }
 
 // ErrUnknownOpener means the opener id isn't in the list.
@@ -90,20 +183,19 @@ func Open(id, dir string) error {
 	if id == "" || id == SystemOpener.ID {
 		return openWithSystem(dir)
 	}
-	for _, e := range editors {
-		if e.id != id {
-			continue
-		}
-		loc, ok := e.locate()
-		if !ok {
-			return fmt.Errorf("%s isn't installed", e.name)
-		}
-		if runtime.GOOS == "darwin" {
-			return start("open", "-a", loc, dir)
-		}
-		return start(loc, dir)
+	return openWith(editors, id, dir)
+}
+
+func openWith(apps []app, id, dir string) error {
+	i := slices.IndexFunc(apps, func(a app) bool { return a.id == id })
+	if i < 0 {
+		return ErrUnknownOpener
 	}
-	return ErrUnknownOpener
+	loc, ok := apps[i].locate()
+	if !ok {
+		return fmt.Errorf("%s isn't installed", apps[i].name)
+	}
+	return apps[i].open(loc, dir)
 }
 
 func openWithSystem(dir string) error {
@@ -132,38 +224,29 @@ func Reveal(path string) error {
 	}
 }
 
-// OpenTerminal opens a terminal window in dir.
-func OpenTerminal(dir string) error {
+// OpenTerminal opens a terminal window in dir: the one whose id is given,
+// or the usual one for "".
+func OpenTerminal(id, dir string) error {
 	if !filepath.IsAbs(dir) {
 		return fmt.Errorf("not an absolute path: %q", dir)
 	}
-	switch runtime.GOOS {
-	case "darwin":
-		return start("open", "-a", "Terminal", dir)
-	case "windows":
-		if wt, err := exec.LookPath("wt.exe"); err == nil {
-			return start(wt, "-d", dir)
+	if id == "" {
+		all := Terminals()
+		if len(all) == 0 {
+			return errors.New("no terminal app found")
 		}
-		return errors.New("Windows Terminal isn't installed")
-	default:
-		for _, t := range [][]string{
-			{"x-terminal-emulator", "--working-directory=" + dir},
-			{"gnome-terminal", "--working-directory=" + dir},
-			{"konsole", "--workdir", dir},
-			{"xfce4-terminal", "--working-directory=" + dir},
-		} {
-			if p, err := exec.LookPath(t[0]); err == nil {
-				return start(p, t[1:]...)
-			}
-		}
-		return errors.New("no terminal app found")
+		id = all[0].ID
 	}
+	return openWith(terminals(), id, dir)
 }
 
 // start launches a program without a shell and without waiting for it.
-func start(name string, args ...string) error {
+func start(name string, args ...string) error { return startIn("", name, args...) }
+
+// startIn is start in a folder; "" is StarVault's own.
+func startIn(dir, name string, args ...string) error {
 	cmd := exec.Command(name, args...)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = nil, nil, nil
+	cmd.Dir = dir
 	if err := cmd.Start(); err != nil {
 		return err
 	}

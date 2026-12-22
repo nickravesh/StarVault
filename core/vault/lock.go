@@ -256,6 +256,7 @@ func (v *openVault) setMode(mode, holder string) {
 	v.mode, v.holder = mode, holder
 	v.mu.Unlock()
 	if changed {
+		v.s.log.Info("vault mode", "mode", mode)
 		rev, _ := v.db.Revision(context.Background())
 		v.s.changed(rev)
 	}

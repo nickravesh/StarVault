@@ -1,6 +1,7 @@
 package vault
 
 import (
+	"log/slog"
 	"time"
 
 	"starvault/core/domain"
@@ -81,6 +82,7 @@ func (v *openVault) probe(p index.Probe) {
 		if ctx.Err() != nil {
 			return
 		}
+		v.s.logProblem("lookup", prob, slog.Int64("repo", p.RepoID))
 		retry := now.Add(jitter(v.s.cfg.ConfirmAfter/4, 0.2))
 		switch prob.Code {
 		case domain.CodeRateLimited:
@@ -96,6 +98,9 @@ func (v *openVault) probe(p index.Probe) {
 			_ = v.db.ProbeUnknown(ctx, p.RepoID, retry)
 		}
 		return
+	}
+	if p.Reason != index.ProbeRoutine || look.State != github.RepoPresent {
+		v.s.log.Info("lookup", "repo", p.RepoID, "why", string(p.Reason), "state", string(look.State))
 	}
 	switch look.State {
 	case github.RepoPresent:

@@ -5,6 +5,9 @@
   import Library from "$lib/Library.svelte";
   import VaultProblem from "$lib/VaultProblem.svelte";
   import FirstClose from "$lib/FirstClose.svelte";
+  import Diagnostics from "$lib/Diagnostics.svelte";
+  import { Events } from "@wailsio/runtime";
+  import { ShellCommand } from "$bindings/events";
   import { VS, asProblem } from "$lib/api";
   import type { Problem } from "$bindings/starvault/core/domain/models";
   import type { VaultInfo } from "$bindings/starvault/core/vault/models";
@@ -57,7 +60,15 @@
     }
   }
 
-  onMount(boot);
+  // Diagnostics are for when things go wrong, so they open on any screen.
+  let diagnosing = $state(false);
+
+  onMount(() => {
+    boot();
+    return Events.On(ShellCommand, (e) => {
+      if (e.data === "diagnostics") diagnosing = true;
+    });
+  });
 </script>
 
 <FirstClose />
@@ -75,5 +86,6 @@
     <Library {vault} {firstRun} onreopen={reopened} />
   {/key}
 {:else if screen === "problem" && problem}
-  <VaultProblem {problem} onretry={boot} onrebuild={rebuild} onopen={openAt} onchoose={() => (screen = "welcome")} />
+  <VaultProblem {problem} onretry={boot} onrebuild={rebuild} onopen={openAt} onchoose={() => (screen = "welcome")} ondiagnose={() => (diagnosing = true)} />
 {/if}
+{#if diagnosing}<Diagnostics onclose={() => (diagnosing = false)} />{/if}

@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/csv"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 
 	"starvault/core/domain"
 	"starvault/core/index"
+	"starvault/core/platform"
 	"starvault/core/vault"
 )
 
@@ -38,6 +40,8 @@ func (t *selfTest) breadth() bool {
 		{"read a README, open a link in it, and see it larger, and find a word in it", t.breadthReadme},
 		{"open a preserved version, and close it with changes in it", t.breadthOpened},
 		{"show changes in a folder, and add a repo's submodules", t.breadthChanges},
+		{"change the advanced settings, and open repos with a command of one's own", t.breadthSettings},
+		{"see the diagnostics without names and with them, and export Activity", t.breadthSupport},
 	})
 	if ok {
 		t.note("breadthDone")
@@ -260,6 +264,122 @@ func (t *selfTest) breadthChanges(ctx context.Context) error {
 	  sheet.close();
 	  await until("the sheet to close", () => !document.querySelector("dialog[open]"));
 	`, name)
+}
+
+// breadthSettings changes a setting of the vault and one of this computer
+// in the Settings window, and puts both back.
+func (t *selfTest) breadthSettings(ctx context.Context) error {
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	advanced := func() vault.Advanced {
+		v, _ := t.svc.VaultInfo(ctx)
+		return v.Advanced
+	}
+	was := advanced()
+	const open = `
+	  press(",");
+	  const sheet = await until("the settings", () => document.querySelector('dialog[open][aria-labelledby="settings-h"]'));
+	  const more = await until("the advanced settings", () => sheet.querySelector("details"));
+	  more.open = true;
+	  const box = (re) => [...sheet.querySelectorAll("label")].find((l) => re.test(l.innerText.trim())).querySelector("input");
+	  const editor = await until("the choice of apps", () => sheet.querySelector("select"));
+	`
+	if err := t.page(open+`
+	  const full = await until("the size field", () => box(/^Keep only the current version/));
+	  type(full, "99");
+	  full.dispatchEvent(new Event("change", { bubbles: true }));
+	  await until("why that's refused", () => /can't be smaller than/.test(more.innerText));
+	  type(full, "2");
+	  full.dispatchEvent(new Event("change", { bubbles: true }));
+	  await until("no complaint", () => !/can't be smaller than/.test(more.innerText));
+	  box(/^Always keep full history/).click();
+	  editor.value = "custom";
+	  editor.dispatchEvent(new Event("change", { bubbles: true }));
+	  const cmd = await until("the command field", () => sheet.querySelector('input[aria-label^="Command"]'));
+	  type(cmd, $1);
+	  cmd.dispatchEvent(new Event("change", { bubbles: true }));
+	  await until("the size field switched off", () => box(/^Keep only the current version/).disabled);
+	  await new Promise((r) => setTimeout(r, 300));
+	  if (sheet.querySelector("[role=alert]")) throw new Error(sheet.querySelector("[role=alert]").innerText);
+	  sheet.close();
+	  await until("the Open button with the command's name", () => [...document.querySelectorAll("aside button")].some((b) => b.innerText.trim() === "Open in " + $2));
+	`, `"`+self+`" --here {path}`, strings.TrimSuffix(filepath.Base(self), ".exe")); err != nil {
+		return err
+	}
+	if a := advanced(); !a.Limits.AlwaysFull || a.Limits.FullMaxKB != 2<<20 {
+		return fmt.Errorf("saved %+v", a)
+	}
+	if st := t.svc.Settings(); st.Opener != platform.CustomOpener || !strings.HasSuffix(st.OpenCommand, "{path}") {
+		return fmt.Errorf("saved opener %q, command %q", st.Opener, st.OpenCommand)
+	}
+	if err := t.page(open + `
+	  box(/^Always keep full history/).click();
+	  const full = await until("the size field again", () => { const f = box(/^Keep only the current version/); return !f.disabled && f; });
+	  type(full, "1");
+	  full.dispatchEvent(new Event("change", { bubbles: true }));
+	  editor.value = "selftest";
+	  editor.dispatchEvent(new Event("change", { bubbles: true }));
+	  await until("the command field to go", () => !sheet.querySelector('input[aria-label^="Command"]'));
+	  sheet.close();
+	  await until("the first app again", () => [...document.querySelectorAll("aside button")].some((b) => b.innerText.trim() === "Open in the self-test"));
+	`); err != nil {
+		return err
+	}
+	return t.until("the settings are as they were", func() bool { return advanced() == was })
+}
+
+// breadthSupport looks at what a problem report would say, without copying
+// it, and saves Activity to a file.
+func (t *selfTest) breadthSupport(ctx context.Context) error {
+	t.menu("diagnostics")
+	if err := t.page(`
+	  const sheet = await until("the diagnostics", () => document.querySelector('dialog[open][aria-labelledby="diag-h"]'));
+	  const report = () => sheet.querySelector("pre").innerText;
+	  await until("the report", () => /StarVault:/.test(report()) && /"msg":"operation"/.test(report()));
+	  const said = ["loose/", "samsown", $1, $2].filter((s) => report().includes(s));
+	  if (said.length) throw new Error("the report says " + said.join(", "));
+	  sheet.querySelector("input[type=checkbox]").click();
+	  await until("the names", () => report().includes("@" + $1) || report().includes($1 + ":"));
+	  if (report().includes($2)) throw new Error("the report has the vault's folder");
+	  sheet.close();
+	  await until("the sheet to close", () => !document.querySelector("dialog[open]"));
+	`, breadthLogin, t.vaultDir); err != nil {
+		return err
+	}
+	file := filepath.Join(filepath.Dir(t.vaultDir), "selftest activity.csv")
+	t.mu.Lock()
+	t.saveAs = file
+	t.mu.Unlock()
+	defer os.Remove(file)
+	t.menu("exportActivity")
+	if err := t.page(`await says("that it's saved", /Exported \d+ lines of Activity\./);`); err != nil {
+		return err
+	}
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return err
+	}
+	rows, err := csv.NewReader(strings.NewReader(strings.TrimPrefix(string(b), "\uFEFF"))).ReadAll()
+	if err != nil {
+		return fmt.Errorf("the export isn't a CSV file: %w", err)
+	}
+	all := 0
+	for next := int64(0); ; {
+		p, prob := t.svc.Activity(ctx, next, 200)
+		if prob != nil {
+			return prob
+		}
+		all += len(p.Entries)
+		if next = p.Next; next == 0 {
+			break
+		}
+	}
+	if len(rows) < 10 || len(rows) > all+1 || len(rows[0]) != 4 || !strings.Contains(string(b), "@"+breadthLogin) {
+		return fmt.Errorf("%d rows for %d entries, starting with %q", len(rows), all, rows[0])
+	}
+	return nil
 }
 
 // breadthSelect selects with ⇧, ⌘ and Select All, then removes three repos

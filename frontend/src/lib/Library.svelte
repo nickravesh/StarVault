@@ -35,6 +35,8 @@
   import { Sort, type Source } from "$bindings/starvault/core/index/models";
   import type { AddResult, Progress, RepoView, Selection, Summary, VaultInfo } from "$bindings/starvault/core/vault/models";
   import type { Opener } from "$bindings/starvault/core/platform/models";
+  import type { ActivityEntry } from "$bindings/starvault/core/index/models";
+  import { activityCSV } from "./activity";
 
   type Props = { vault: VaultInfo; firstRun: boolean; onreopen: (v: VaultInfo) => void };
   let { vault, firstRun, onreopen }: Props = $props();
@@ -73,6 +75,8 @@
   // What an action just did, for 10 seconds, with Undo if it can be undone
   // (spec §3.6).
   let notice = $state<{ text: string; undo?: () => Promise<void> } | null>(null);
+  // Whether the note about other people's code was shown, once ever.
+  let codeNoteSeen = true;
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
   // A question before something that can't be undone or may lose the only
   // copy of something.
@@ -103,7 +107,10 @@
   let bannerKey = $derived(`starvault.currentOnlySeen.${vault.id}`);
 
   onMount(() => {
-    VS.Openers().then((o) => (openers = o));
+    loadOpeners();
+    VS.Settings()
+      .then((s) => (codeNoteSeen = s.codeNoteSeen))
+      .catch(() => {});
     bannerSeen = Number(localStorage.getItem(bannerKey) ?? 0);
     refresh();
     const offChange = onChange((c) => {
@@ -267,12 +274,14 @@
     }
   }
 
-  async function act(fn: () => Promise<void>) {
+  async function act(fn: () => Promise<void>): Promise<boolean> {
     actionProblem = null;
     try {
       await fn();
+      return true;
     } catch (e) {
       actionProblem = asProblem(e);
+      return false;
     }
   }
 
@@ -286,7 +295,36 @@
     const opener = openers[0];
     if (id !== selectedId || selected?.id !== id || !selected.path || !opener) return;
     if (hintFor === id) hintFor = null;
-    act(() => VS.Open(id, opener.id));
+    if (await act(() => VS.Open(id, opener.id))) noteCode();
+  }
+
+  // The app Open uses is the first one. It changes with the settings.
+  const loadOpeners = () =>
+    VS.Openers()
+      .then((o) => (openers = o))
+      .catch(() => {});
+
+  // noteCode says, on the first Open ever, what a repo is. It stays until
+  // it's dismissed: the app that just opened covers this window.
+  function noteCode() {
+    if (codeNoteSeen) return;
+    codeNoteSeen = true;
+    VS.UpdateSettings({ codeNoteSeen: true }).catch(() => {});
+    say("Repos are other people's code. Look before you build or run anything in one.", undefined, true);
+  }
+
+  // exportActivity saves everything in Activity as a spreadsheet file.
+  function exportActivity() {
+    act(async () => {
+      const entries: ActivityEntry[] = [];
+      for (let next = 0; ; ) {
+        const page = await VS.Activity(next);
+        entries.push(...page.entries);
+        next = page.next;
+        if (!next) break;
+      }
+      if (await VS.SaveActivity(activityCSV(entries))) say(`Exported ${plural(entries.length, "line", "lines")} of Activity.`);
+    });
   }
 
   // one runs a command that's for a single repo.
@@ -395,10 +433,10 @@
   }
 
   // say shows a notice at the bottom of the window.
-  function say(text: string, undo?: () => Promise<void>) {
+  function say(text: string, undo?: () => Promise<void>, stay = false) {
     notice = { text, undo };
     clearTimeout(noticeTimer);
-    noticeTimer = setTimeout(() => (notice = null), 10_000);
+    if (!stay) noticeTimer = setTimeout(() => (notice = null), 10_000);
   }
 
   function undo() {
@@ -559,6 +597,9 @@
         return;
       case "verifyVault":
         act(() => VS.VerifyVault());
+        return;
+      case "exportActivity":
+        if (!inDialog) exportActivity();
         return;
       case "rebuildIndex":
         settingsOpen = false;
@@ -1014,7 +1055,10 @@
 
 {#if settingsOpen}
   <SettingsDialog
-    onclose={() => (settingsOpen = false)}
+    onclose={() => {
+      settingsOpen = false;
+      loadOpeners();
+    }}
     {onreopen}
     onrebuild={() => {
       settingsOpen = false;

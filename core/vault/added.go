@@ -122,7 +122,7 @@ func (s *Service) candidate(ctx context.Context, v *openVault, ref github.RepoRe
 		return c, nil
 	}
 	r := look.Repo
-	pol := domain.ClassifyHistory(r.SizeKB)
+	pol := v.historyLimits().Classify(r.SizeKB)
 	c.FullName, c.Description, c.SizeKB = r.FullName, r.Description, r.SizeKB
 	c.History, c.Hold, c.Estimates = pol.History, pol.Hold, estimates(r.SizeKB, 0)
 	id, place, err := v.db.Place(ctx, r.ID)

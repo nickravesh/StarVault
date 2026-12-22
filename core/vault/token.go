@@ -140,6 +140,7 @@ func (s *Service) tokenPending() bool {
 // saveToken records what's known about the token, in memory and, unless it
 // lasts for this session only, in settings.json.
 func (s *Service) saveToken(rec *tokenRecord) {
+	s.log.Info("token", "status", rec.status()) // never the token
 	s.mu.Lock()
 	s.token = rec
 	s.mu.Unlock()

@@ -140,9 +140,23 @@
   }
 }
 
+/* A text field, number or choice inside a sheet. */
+.field {
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--background);
+  color: var(--foreground);
+}
+.field:disabled {
+  opacity: 0.6;
+}
+
 /* Sheets and small windows drawn as modal dialogs. */
 dialog.sheet {
   margin: 12vh auto auto;
+  /* A tall sheet scrolls inside the window instead of running off it. */
+  max-height: calc(88vh - 24px);
   max-width: min(520px, calc(100vw - 48px));
   padding: 20px;
   border: 1px solid var(--border);

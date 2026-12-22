@@ -9,6 +9,7 @@ package vault
 
 import (
 	"context"
+	"log/slog"
 	"path/filepath"
 	"sync"
 	"time"
@@ -34,6 +35,9 @@ type GitHub interface {
 
 // Git is what the vault needs from the git engine.
 type Git interface {
+	// Version and Path say which git this is.
+	Version() string
+	Path() string
 	Clone(ctx context.Context, req gitengine.CloneRequest) (gitengine.CloneResult, error)
 	Update(ctx context.Context, req gitengine.UpdateRequest) (gitengine.UpdateResult, error)
 	SwitchToUpstream(ctx context.Context, dir, defaultBranch string) (gitengine.FolderResult, error)
@@ -63,14 +67,20 @@ type Disk interface {
 	Reserve(bytes int64) (*diskguard.Reservation, error)
 	Fits(extra int64, own *diskguard.Reservation) error
 	Status() (diskguard.Space, int64, int64, error)
+	// SetMargin keeps this many bytes free, or the usual margin for 0.
+	SetMargin(bytes int64)
 }
 
 // Opener opens folders in other apps.
 type Opener interface {
 	Openers() []platform.Opener
+	Terminals() []platform.Opener
 	Open(id, dir string) error
+	// Run opens a folder with the user's own command.
+	Run(c platform.Command, dir string) error
 	Reveal(path string) error
-	Terminal(dir string) error
+	// Terminal opens a terminal from Terminals, or the usual one for "".
+	Terminal(id, dir string) error
 }
 
 // Config wires a Service.
@@ -138,11 +148,18 @@ type Config struct {
 	Trash       func(path string) error
 	// NotifyDelay is how long notifications wait to be combined.
 	NotifyDelay time.Duration
+	// Log gets StarVault's log lines (core/applog); none are written unless
+	// it's set. LogTail returns its last lines, for the diagnostics.
+	Log     *slog.Logger
+	LogTail func(lines int) []string
+	// Version is StarVault's own, for the diagnostics.
+	Version string
 }
 
 // Service is the Vault API. Its methods are safe for concurrent use.
 type Service struct {
 	cfg Config
+	log *slog.Logger
 
 	settingsMu sync.Mutex
 
@@ -217,7 +234,10 @@ func New(cfg Config) *Service {
 	if cfg.NewDisk == nil {
 		cfg.NewDisk = func(p string) Disk { return diskguard.New(p) }
 	}
-	s := &Service{cfg: cfg, ests: map[string]*estimate{}, looked: map[string]lookedUp{}, events: make(chan Event, 256), done: make(chan struct{}),
+	if cfg.Log == nil {
+		cfg.Log = slog.New(slog.DiscardHandler)
+	}
+	s := &Service{cfg: cfg, log: cfg.Log, ests: map[string]*estimate{}, looked: map[string]lookedUp{}, events: make(chan Event, 256), done: make(chan struct{}),
 		notices: make(chan notice, 64), instance: newInstance()}
 	go s.dispatch()
 	go s.notifier()
@@ -344,6 +364,7 @@ func (s *Service) Close() error {
 	if v != nil {
 		err = v.close()
 	}
+	s.log.Info("closed")
 	close(s.done)
 	return err
 }

@@ -17,6 +17,7 @@ const (
 	CodeGitHubFailed    = "github.failed"
 	CodeInvalidLogin    = "input.login"
 	CodeInvalidPath     = "input.path"
+	CodeInvalidSetting  = "input.setting"
 	CodeGitFailed       = "git.failed"
 	// CodeGitNotFound means GitHub refused the transfer as it does for repos
 	// it won't show (G8). It triggers the disappearance check.

@@ -95,6 +95,9 @@ func (sh *shell) appMenu() *application.Menu {
 	help := m.AddSubmenu("Help")
 	help.Add("Verify Vault Now").OnClick(command("verifyVault"))
 	help.Add("Rebuild Index…").OnClick(command("rebuildIndex"))
+	help.AddSeparator()
+	help.Add("Export Activity…").OnClick(command("exportActivity"))
+	help.Add("Copy Diagnostics…").OnClick(command("diagnostics"))
 	return m
 }
 

@@ -2,7 +2,6 @@ package vault
 
 import (
 	"fmt"
-	"log"
 	"strings"
 	"time"
 )
@@ -61,11 +60,11 @@ func (s *Service) deliver(batch []notice) {
 	}
 	for _, m := range composeNotices(batch) {
 		if s.cfg.Notifier == nil {
-			log.Printf("starvault: notification: %s: %s", m[0], m[1])
+			s.log.Info("notification", "title", m[0])
 			continue
 		}
 		if err := s.cfg.Notifier.Notify(m[0], m[1]); err != nil {
-			log.Printf("starvault: notification failed: %v", err)
+			s.log.Warn("a notification failed", "err", err)
 		}
 	}
 }

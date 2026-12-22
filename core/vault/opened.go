@@ -93,10 +93,7 @@ func (s *Service) OpenPreserved(ctx context.Context, repoID, versionID int64, op
 			return prob
 		}
 	}
-	if err := s.cfg.Opener.Open(opener, to); err != nil {
-		return domain.NewProblem(domain.CodeOpenFailed, domain.ScopeRepo, "StarVault couldn't open that app.", err.Error())
-	}
-	return nil
+	return s.openFolder(opener, to)
 }
 
 // checkOut makes an opened version's folder and records it.

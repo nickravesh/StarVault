@@ -18,9 +18,12 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite"
+
+	"starvault/core/domain"
 )
 
 //go:embed migrations/*.sql
@@ -34,6 +37,20 @@ type DB struct {
 	readmes *sql.DB // the README words' writer (readmes.go)
 
 	lists listCache // recent orders of the library
+
+	limits atomic.Pointer[domain.HistoryLimits] // SetLimits; nil for the defaults
+}
+
+// SetLimits sets the sizes at which new repos get only their current
+// version, or wait for the user's OK. Repolicy applies them to repos that
+// are already listed.
+func (db *DB) SetLimits(l domain.HistoryLimits) { db.limits.Store(&l) }
+
+func (db *DB) historyLimits() domain.HistoryLimits {
+	if l := db.limits.Load(); l != nil {
+		return l.OrDefault()
+	}
+	return domain.DefaultHistoryLimits()
 }
 
 // Open opens or creates the index at path and migrates it to the current

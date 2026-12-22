@@ -86,6 +86,10 @@ func (s *Service) runEstimate(ctx context.Context, e *estimate) {
 			return
 		}
 		known := s.known(ctx, githubIDs(sp.Repos))
+		limits := domain.DefaultHistoryLimits()
+		if v, prob := s.vault(); prob == nil {
+			limits = v.historyLimits()
+		}
 		e.mu.Lock()
 		e.pages = append(e.pages, sp)
 		e.state.PagesDone = page
@@ -99,7 +103,7 @@ func (s *Service) runEstimate(ctx context.Context, e *estimate) {
 			case inLibrary:
 				e.state.InVault++
 			case !ok:
-				e.state.Breakdown.Add(r.SizeKB)
+				e.state.Breakdown.Add(r.SizeKB, limits)
 			}
 		}
 		last := len(sp.Repos) < domain.StarsPerPage || (sp.LastPage > 0 && page >= sp.LastPage)

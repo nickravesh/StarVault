@@ -25,14 +25,16 @@ const vaultFormat = 1
 // vaultFile is .starvault/vault.json: what the vault folder says about
 // itself, so it can be understood without the index (system design §3.3).
 type vaultFile struct {
-	Format     int          `json:"format"`
-	ID         string       `json:"id"`
-	CreatedAt  time.Time    `json:"createdAt"`
-	Sources    []fileSource `json:"sources"`
-	Thresholds struct {
-		FullHistoryMaxKB int64 `json:"fullHistoryMaxKb"`
-		CurrentOnlyMaxKB int64 `json:"currentOnlyMaxKb"`
-	} `json:"thresholds"`
+	Format    int          `json:"format"`
+	ID        string       `json:"id"`
+	CreatedAt time.Time    `json:"createdAt"`
+	Sources   []fileSource `json:"sources"`
+	// Thresholds, DiskMarginBytes and KeepFolders are the advanced settings
+	// (advanced.go). A margin of 0 is the usual one; KeepFolders is "Update
+	// working folders: never".
+	Thresholds      domain.HistoryLimits `json:"thresholds"`
+	DiskMarginBytes int64                `json:"diskMarginBytes,omitempty"`
+	KeepFolders     bool                 `json:"keepFolders,omitempty"`
 	// SpaceLimitBytes caps the vault's size; 0 means no limit (spec §3.1).
 	SpaceLimitBytes int64 `json:"spaceLimitBytes,omitempty"`
 	// LastUsed says which computer used the vault last, for "Opened a vault
@@ -107,6 +109,14 @@ type settings struct {
 	PausedUntil time.Time `json:"pausedUntil,omitzero"`
 	// Token is what GitHub said about the token, never the token.
 	Token *tokenRecord `json:"token,omitempty"`
+	// Opener and Terminal are ids of the apps the user chose; "" is the
+	// first one found. OpenCommand is their own command, for the opener
+	// platform.CustomOpener.
+	Opener      string `json:"opener,omitempty"`
+	Terminal    string `json:"terminal,omitempty"`
+	OpenCommand string `json:"openCommand,omitempty"`
+	// CodeNoteSeen is set once the note about other people's code was shown.
+	CodeNoteSeen bool `json:"codeNoteSeen,omitempty"`
 	// TokenOfferSeen is set once the offer of a token was dismissed.
 	TokenOfferSeen bool `json:"tokenOfferSeen,omitempty"`
 }
@@ -121,8 +131,9 @@ type VaultInfo struct {
 	Sources []index.Source `json:"sources"`
 	// SpaceLimit is the vault's space limit in bytes, 0 for none, and
 	// UsedBytes what its copies and Removed area use (system design §3.7).
-	SpaceLimit int64 `json:"spaceLimit"`
-	UsedBytes  int64 `json:"usedBytes"`
+	SpaceLimit int64    `json:"spaceLimit"`
+	UsedBytes  int64    `json:"usedBytes"`
+	Advanced   Advanced `json:"advanced"`
 }
 
 // openVault is a vault in use: its index, engines and running work.
@@ -327,8 +338,7 @@ func (s *Service) CreateVaultWithLimit(ctx context.Context, path, login string, 
 	}
 	vf := vaultFile{Format: vaultFormat, ID: newID(), CreatedAt: s.cfg.Now().UTC(),
 		Sources: []fileSource{{Kind: domain.SourceStars, Login: profile.Login, GitHubUserID: profile.ID}}}
-	vf.Thresholds.FullHistoryMaxKB = domain.FullHistoryMaxKB
-	vf.Thresholds.CurrentOnlyMaxKB = domain.CurrentOnlyMaxKB
+	vf.Thresholds = domain.DefaultHistoryLimits()
 	vf.SpaceLimitBytes = max(spaceLimit, 0)
 	vf.LastUsed = &lastUsed{Machine: s.cfg.Machine, At: vf.CreatedAt}
 	if err := writeVaultFile(clean, vf); err != nil {
@@ -412,6 +422,14 @@ func hasSource(vf vaultFile, githubUserID int64) bool {
 
 // openAt opens an existing vault folder.
 func (s *Service) openAt(ctx context.Context, path string, add *domain.Profile) (VaultInfo, *domain.Problem) {
+	info, prob := s.openVaultAt(ctx, path, add)
+	if prob != nil {
+		s.logProblem("the vault didn't open", prob)
+	}
+	return info, prob
+}
+
+func (s *Service) openVaultAt(ctx context.Context, path string, add *domain.Profile) (VaultInfo, *domain.Problem) {
 	b, err := os.ReadFile(filepath.Join(path, ".starvault", "vault.json"))
 	if err != nil {
 		// A vault on a drive that isn't connected opens read-only from this
@@ -614,6 +632,7 @@ func (s *Service) start(ctx context.Context, path string, vf vaultFile, db *inde
 		suspectNoted: map[int64]time.Time{}, active: map[int64]*job{}, probing: map[int64]bool{}, locked: map[int64]bool{},
 		requested: map[int64]bool{}, diskNeed: map[int64]int64{},
 		lock: lock, mode: mode, holder: holder, modeCheck: now}
+	v.applyAdvanced(vf)
 	if st := s.readSettings(); now.Before(st.PausedUntil) {
 		v.pausedUntil = st.PausedUntil
 	}
@@ -633,6 +652,7 @@ func (s *Service) start(ctx context.Context, path string, vf vaultFile, db *inde
 			v.listings[src.ID] = &ListingState{SourceID: src.ID, Login: src.Login, PagesTotal: src.Pages}
 		}
 	}
+	s.log.Info("vault open", "mode", mode, "git", git.Version(), "sources", len(srcs))
 	v.wg.Add(1)
 	go v.run()
 	rev, _ := db.Revision(ctx)
@@ -657,7 +677,7 @@ func (s *Service) VaultInfo(ctx context.Context) (VaultInfo, *domain.Problem) {
 	if err != nil {
 		return VaultInfo{}, domain.Internal(err)
 	}
-	return VaultInfo{ID: v.id, Path: v.path, Name: filepath.Base(v.path), Sources: srcs, SpaceLimit: v.spaceLimit(), UsedBytes: used}, nil
+	return VaultInfo{ID: v.id, Path: v.path, Name: filepath.Base(v.path), Sources: srcs, SpaceLimit: v.spaceLimit(), UsedBytes: used, Advanced: v.advanced()}, nil
 }
 
 // close stops the vault's work and closes its index.

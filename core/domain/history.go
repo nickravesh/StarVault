@@ -6,20 +6,50 @@ type Policy struct {
 	Hold    Hold
 }
 
-// ClassifyHistory applies the history policy (ADR-009) to GitHub's `size`
-// estimate in KB: full history up to 1 GB, current version only up to 8 GB,
-// and anything larger waits for the user's OK.
+// HistoryLimits are the sizes at which the history policy changes its
+// answer, in GitHub's KB. The zero value means the defaults (ADR-009).
+type HistoryLimits struct {
+	// FullMaxKB is the largest repo that gets full history, and AskAboveKB
+	// the largest that downloads without asking.
+	FullMaxKB  int64 `json:"fullHistoryMaxKb"`
+	AskAboveKB int64 `json:"currentOnlyMaxKb"`
+	// AlwaysFull never settles for the current version only: anything up to
+	// AskAboveKB gets full history.
+	AlwaysFull bool `json:"alwaysFull,omitempty"`
+}
+
+// DefaultHistoryLimits are the limits of a new vault.
+func DefaultHistoryLimits() HistoryLimits {
+	return HistoryLimits{FullMaxKB: FullHistoryMaxKB, AskAboveKB: CurrentOnlyMaxKB}
+}
+
+// OrDefault fills in what isn't set.
+func (l HistoryLimits) OrDefault() HistoryLimits {
+	if l.AskAboveKB <= 0 {
+		l.AskAboveKB = CurrentOnlyMaxKB
+	}
+	if l.FullMaxKB <= 0 {
+		l.FullMaxKB = min(FullHistoryMaxKB, l.AskAboveKB)
+	}
+	return l
+}
+
+// Classify applies the history policy (ADR-009) to GitHub's `size` estimate
+// in KB: full history up to FullMaxKB, current version only up to
+// AskAboveKB, and anything larger waits for the user's OK. index.Repolicy
+// says the same in SQL.
 //
 // A size of 0 is normal for tiny or brand-new repos and gets full history.
-func ClassifyHistory(sizeKB int64) Policy {
-	switch {
-	case sizeKB <= FullHistoryMaxKB:
-		return Policy{History: HistoryFull}
-	case sizeKB <= CurrentOnlyMaxKB:
-		return Policy{History: HistoryCurrent}
-	default:
-		return Policy{History: HistoryCurrent, Hold: HoldSize}
+func (l HistoryLimits) Classify(sizeKB int64) Policy {
+	l = l.OrDefault()
+	p := Policy{History: HistoryCurrent}
+	if l.AlwaysFull || sizeKB <= l.FullMaxKB {
+		p.History = HistoryFull
 	}
+	if sizeKB > l.AskAboveKB {
+		p.Hold = HoldSize
+	}
+	return p
 }
 
 // EstimateDiskBytes estimates the space a repo will use on disk once kept
@@ -48,9 +78,9 @@ type SpaceBreakdown struct {
 }
 
 // Add counts one repo of the given GitHub size into the breakdown.
-func (b *SpaceBreakdown) Add(sizeKB int64) {
+func (b *SpaceBreakdown) Add(sizeKB int64, l HistoryLimits) {
 	b.Repos++
-	p := ClassifyHistory(sizeKB)
+	p := l.Classify(sizeKB)
 	switch {
 	case p.Hold != HoldNone:
 		b.HeldCount++

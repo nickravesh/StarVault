@@ -96,7 +96,7 @@ func (db *DB) EnsureAddedSource(ctx context.Context, now time.Time) (Source, err
 func (db *DB) AddRepo(ctx context.Context, sourceID int64, u domain.UpstreamRepo, history domain.History, now time.Time) (int64, int64, error) {
 	var id int64
 	rev, err := db.write(ctx, func(tx *sql.Tx) (bool, error) {
-		up, err := upsertRepo(ctx, tx, u, now)
+		up, err := db.upsertRepo(ctx, tx, u, now)
 		if err != nil {
 			return false, err
 		}
@@ -395,7 +395,7 @@ func (db *DB) UpsertStars(ctx context.Context, sourceID int64, repos []domain.Up
 			return false, err
 		}
 		for _, u := range repos {
-			up, err := upsertRepo(ctx, tx, u, now)
+			up, err := db.upsertRepo(ctx, tx, u, now)
 			if err != nil {
 				return false, err
 			}
@@ -435,7 +435,7 @@ type upserted struct {
 // upsertRepo records what GitHub says about one repo it serves: a new repo
 // gets its history and hold from the history policy, a known one keeps them
 // and gets fresh facts.
-func upsertRepo(ctx context.Context, tx *sql.Tx, u domain.UpstreamRepo, now time.Time) (upserted, error) {
+func (db *DB) upsertRepo(ctx context.Context, tx *sql.Tx, u domain.UpstreamRepo, now time.Time) (upserted, error) {
 	var (
 		up                         = upserted{known: true}
 		oldName, upstream, prevNam string
@@ -448,7 +448,7 @@ func upsertRepo(ctx context.Context, tx *sql.Tx, u domain.UpstreamRepo, now time
 	} else if err != nil {
 		return up, err
 	}
-	pol := domain.ClassifyHistory(u.SizeKB)
+	pol := db.historyLimits().Classify(u.SizeKB)
 	topics := u.Topics
 	if topics == nil {
 		topics = []string{}

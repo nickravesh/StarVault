@@ -141,7 +141,11 @@ func (s *Service) OpenTerminal(ctx context.Context, id int64) *domain.Problem {
 	if prob != nil {
 		return prob
 	}
-	if err := s.cfg.Opener.Terminal(path); err != nil {
+	terminal := ""
+	if all := s.Terminals(); len(all) > 0 {
+		terminal = all[0].ID
+	}
+	if err := s.cfg.Opener.Terminal(terminal, path); err != nil {
 		return domain.NewProblem(domain.CodeOpenFailed, domain.ScopeRepo, "StarVault couldn't open a terminal.", err.Error())
 	}
 	return nil

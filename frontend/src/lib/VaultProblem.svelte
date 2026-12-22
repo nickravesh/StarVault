@@ -9,8 +9,9 @@
     onrebuild: () => void;
     onchoose: () => void;
     onopen: (path: string) => void;
+    ondiagnose: () => void;
   };
-  let { problem, onretry, onrebuild, onchoose, onopen }: Props = $props();
+  let { problem, onretry, onrebuild, onchoose, onopen, ondiagnose }: Props = $props();
   let rebuilding = $state(false);
 </script>
 
@@ -31,6 +32,7 @@
       <Button onclick={onretry}>Try again</Button>
     {/if}
     <Button variant="outline" onclick={onchoose}>Choose another vault…</Button>
+    <Button variant="ghost" onclick={ondiagnose}>Copy diagnostics…</Button>
   </div>
   {#if problem.detail}
     <details class="text-muted-foreground max-w-[520px]">

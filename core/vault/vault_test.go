@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -36,8 +37,14 @@ func (f *fakeOpener) Open(id, dir string) error {
 	f.opened = append(f.opened, id+":"+dir)
 	return nil
 }
-func (f *fakeOpener) Reveal(path string) error  { return f.Open("reveal", path) }
-func (f *fakeOpener) Terminal(dir string) error { return f.Open("terminal", dir) }
+func (f *fakeOpener) Terminals() []platform.Opener {
+	return []platform.Opener{{ID: "term", Name: "Term"}, {ID: "other", Name: "Other"}}
+}
+func (f *fakeOpener) Run(c platform.Command, dir string) error {
+	return f.Open(c.Program+" "+strings.Join(c.Args, " "), dir)
+}
+func (f *fakeOpener) Reveal(path string) error      { return f.Open("reveal", path) }
+func (f *fakeOpener) Terminal(id, dir string) error { return f.Open("terminal:"+id, dir) }
 
 type world struct {
 	gh       *testsupport.FakeGitHub

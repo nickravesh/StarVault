@@ -176,3 +176,21 @@ export function groupByDay(lines: Line[], now: number): { day: string; lines: Li
   }
   return out;
 }
+
+// A cell of a CSV file. A spreadsheet takes one that starts with =, +, -
+// or @ for a formula, so those get an apostrophe in front.
+function cell(s: string): string {
+  const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+  return /[",\r\n]/.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe;
+}
+
+/** activityCSV is an export of Activity, in the order it's given. */
+export function activityCSV(entries: ActivityEntry[]): string {
+  const rows = entries.map((e) => {
+    const l = line(e);
+    const what = `${l.before}${l.repo ? `${l.before && !l.before.endsWith(" ") ? " " : ""}${l.repo.name}` : ""}${l.after}`;
+    return [l.at.toISOString(), what.trim(), l.repo?.name ?? "", e.sourceLogin].map((c) => cell(c ?? "")).join(",");
+  });
+  // The mark at the start tells Excel the text is UTF-8.
+  return `\uFEFF${["Time,What happened,Repo,Profile", ...rows].join("\r\n")}\r\n`;
+}

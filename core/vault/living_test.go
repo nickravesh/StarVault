@@ -250,9 +250,8 @@ func TestGoneFromGitHubIsConfirmedPreservedAndAnnounced(t *testing.T) {
 	// The same repo served again resumes quietly.
 	w.gh.Restore(102)
 	waitFor(t, "back", 20*time.Second, func() bool { return repoNamed(t, s, "owner2/repo2").Status == domain.StatusSafe })
-	if !hasActivity(t, s, "back") {
-		t.Error("Activity should say it's back")
-	}
+	// Its line is written once the whole star list is read, just after.
+	waitFor(t, "back in Activity", 5*time.Second, func() bool { return hasActivity(t, s, "back") })
 	if len(notes.all()) != 1 {
 		t.Errorf("coming back sends no notification: %v", notes.all())
 	}

@@ -43,30 +43,41 @@ func TestDeriveStatus(t *testing.T) {
 	}
 }
 
-func TestClassifyHistory(t *testing.T) {
+func TestClassify(t *testing.T) {
+	def, always := HistoryLimits{}, HistoryLimits{AlwaysFull: true}
+	small := HistoryLimits{FullMaxKB: 100, AskAboveKB: 200}
 	cases := []struct {
+		l    HistoryLimits
 		kb   int64
 		want Policy
 	}{
-		{0, Policy{HistoryFull, HoldNone}},
-		{12_000, Policy{HistoryFull, HoldNone}},
-		{FullHistoryMaxKB, Policy{HistoryFull, HoldNone}},
-		{FullHistoryMaxKB + 1, Policy{HistoryCurrent, HoldNone}},
-		{CurrentOnlyMaxKB, Policy{HistoryCurrent, HoldNone}},
-		{CurrentOnlyMaxKB + 1, Policy{HistoryCurrent, HoldSize}},
+		{def, 0, Policy{HistoryFull, HoldNone}},
+		{def, 12_000, Policy{HistoryFull, HoldNone}},
+		{def, FullHistoryMaxKB, Policy{HistoryFull, HoldNone}},
+		{def, FullHistoryMaxKB + 1, Policy{HistoryCurrent, HoldNone}},
+		{def, CurrentOnlyMaxKB, Policy{HistoryCurrent, HoldNone}},
+		{def, CurrentOnlyMaxKB + 1, Policy{HistoryCurrent, HoldSize}},
+		{DefaultHistoryLimits(), CurrentOnlyMaxKB + 1, Policy{HistoryCurrent, HoldSize}},
+		{always, CurrentOnlyMaxKB, Policy{HistoryFull, HoldNone}},
+		{always, CurrentOnlyMaxKB + 1, Policy{HistoryFull, HoldSize}},
+		{small, 100, Policy{HistoryFull, HoldNone}},
+		{small, 101, Policy{HistoryCurrent, HoldNone}},
+		{small, 201, Policy{HistoryCurrent, HoldSize}},
+		// Only one set: the other never contradicts it.
+		{HistoryLimits{AskAboveKB: 50}, 51, Policy{HistoryCurrent, HoldSize}},
 	}
 	for _, c := range cases {
-		if got := ClassifyHistory(c.kb); got != c.want {
-			t.Errorf("ClassifyHistory(%d) = %+v, want %+v", c.kb, got, c.want)
+		if got := c.l.Classify(c.kb); got != c.want {
+			t.Errorf("%+v.Classify(%d) = %+v, want %+v", c.l, c.kb, got, c.want)
 		}
 	}
 }
 
 func TestSpaceBreakdown(t *testing.T) {
 	var b SpaceBreakdown
-	b.Add(1000)                 // full: 2 MB
-	b.Add(2 << 20)              // 2 GB current: 1.2 GB kept, 2.8 GB saved
-	b.Add(CurrentOnlyMaxKB * 2) // held
+	b.Add(1000, HistoryLimits{})               // full: 2 MB
+	b.Add(2<<20, HistoryLimits{})              // 2 GB current: 1.2 GB kept, 2.8 GB saved
+	b.Add(CurrentOnlyMaxKB*2, HistoryLimits{}) // held
 	if b.Repos != 3 || b.FullCount != 1 || b.CurrentCount != 1 || b.HeldCount != 1 {
 		t.Fatalf("counts wrong: %+v", b)
 	}

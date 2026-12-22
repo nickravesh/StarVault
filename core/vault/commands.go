@@ -11,6 +11,7 @@ import (
 	"starvault/core/domain"
 	"starvault/core/gitengine"
 	"starvault/core/index"
+	"starvault/core/platform"
 )
 
 // User commands (system design §3.4). Each records intent and wakes the
@@ -270,6 +271,14 @@ type Settings struct {
 	StartAtLogin  bool      `json:"startAtLogin"`
 	Notifications bool      `json:"notifications"`
 	PausedUntil   time.Time `json:"pausedUntil,omitzero"`
+	// Opener and Terminal are the chosen apps' ids, "" for the first found,
+	// and OpenCommand the user's own command.
+	Opener      string `json:"opener"`
+	Terminal    string `json:"terminal"`
+	OpenCommand string `json:"openCommand"`
+	// CodeNoteSeen is set once the window has said, on the first Open, that
+	// what's in a repo is other people's code.
+	CodeNoteSeen bool `json:"codeNoteSeen"`
 }
 
 // SettingsPatch changes some settings; nil fields stay as they are.
@@ -277,18 +286,42 @@ type SettingsPatch struct {
 	KeepRunning   *bool `json:"keepRunning,omitempty"`
 	StartAtLogin  *bool `json:"startAtLogin,omitempty"`
 	Notifications *bool `json:"notifications,omitempty"`
+
+	Opener       *string `json:"opener,omitempty"`
+	Terminal     *string `json:"terminal,omitempty"`
+	OpenCommand  *string `json:"openCommand,omitempty"`
+	CodeNoteSeen *bool   `json:"codeNoteSeen,omitempty"`
 }
 
 // Settings returns the current settings.
 func (s *Service) Settings() Settings {
 	st := s.readSettings()
-	return Settings{KeepRunning: st.KeepRunning, StartAtLogin: st.StartAtLogin, Notifications: st.notificationsOn(), PausedUntil: st.PausedUntil}
+	return Settings{KeepRunning: st.KeepRunning, StartAtLogin: st.StartAtLogin, Notifications: st.notificationsOn(), PausedUntil: st.PausedUntil,
+		Opener: st.Opener, Terminal: st.Terminal, OpenCommand: st.OpenCommand, CodeNoteSeen: st.CodeNoteSeen}
 }
 
 // UpdateSettings applies a patch and returns the result. Starting at login
 // is applied by the shell, which owns the OS integration.
 func (s *Service) UpdateSettings(p SettingsPatch) (Settings, *domain.Problem) {
+	if prob := s.checkOpening(p); prob != nil {
+		return Settings{}, prob
+	}
 	err := s.updateSettings(func(st *settings) {
+		if p.Opener != nil {
+			st.Opener = *p.Opener
+		}
+		if p.Terminal != nil {
+			st.Terminal = *p.Terminal
+		}
+		if p.OpenCommand != nil {
+			st.OpenCommand = strings.TrimSpace(*p.OpenCommand)
+			if st.OpenCommand == "" && st.Opener == platform.CustomOpener {
+				st.Opener = ""
+			}
+		}
+		if p.CodeNoteSeen != nil {
+			st.CodeNoteSeen = *p.CodeNoteSeen
+		}
 		if p.KeepRunning != nil {
 			v := *p.KeepRunning
 			st.KeepRunning = &v

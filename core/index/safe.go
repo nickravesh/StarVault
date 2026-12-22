@@ -61,9 +61,9 @@ func (db *DB) Disallow(ctx context.Context, id int64) (bool, int64, error) {
 	rev, err := db.write(ctx, func(tx *sql.Tx) (bool, error) {
 		res, err := tx.ExecContext(ctx, `
 			UPDATE repos SET allowed = '',
-				history = CASE WHEN upstream_size_kb <= :full THEN 'full' ELSE 'current' END
+				history = `+policyHistorySQL+`
 			WHERE id = :id AND allowed <> '' AND hold <> '' AND last_updated_at IS NULL`,
-			sql.Named("full", domain.FullHistoryMaxKB), sql.Named("id", id))
+			append(policyArgs(db.historyLimits()), sql.Named("id", id))...)
 		if err != nil {
 			return false, err
 		}
@@ -72,6 +72,60 @@ func (db *DB) Disallow(ctx context.Context, id int64) (bool, int64, error) {
 		return changed, nil
 	})
 	return changed, rev, err
+}
+
+// policyHistorySQL and policyHoldSQL are domain.HistoryLimits.Classify in
+// SQL; policyArgs are their arguments. TestRepolicyMatchesClassify keeps
+// them the same.
+const (
+	policyHistorySQL = `CASE WHEN :always OR upstream_size_kb <= :full THEN 'full' ELSE 'current' END`
+	policyHoldSQL    = `CASE WHEN upstream_size_kb > :ask THEN 'size' WHEN hold = 'size' THEN '' ELSE hold END`
+)
+
+func policyArgs(l domain.HistoryLimits) []any {
+	l = l.OrDefault()
+	return []any{sql.Named("always", l.AlwaysFull), sql.Named("full", l.FullMaxKB), sql.Named("ask", l.AskAboveKB)}
+}
+
+// Repolicy applies the current limits to repos without a copy that the user
+// hasn't decided about: not allowed, not being downloaded, and not added by
+// hand, where the user chose the history. One that waits because of its
+// size is the exception: the question itself may have gone away. Copies
+// keep the history they have. It returns the repos it changed.
+func (db *DB) Repolicy(ctx context.Context) ([]int64, int64, error) {
+	var ids []int64
+	rev, err := db.write(ctx, func(tx *sql.Tx) (bool, error) {
+		rows, err := tx.QueryContext(ctx, `
+			UPDATE repos SET history = `+policyHistorySQL+`, hold = `+policyHoldSQL+`
+			WHERE last_updated_at IS NULL AND allowed = '' AND removed_at IS NULL AND hold IN ('', 'size', 'spaceLimit', 'disk')
+				AND id NOT IN (SELECT repo_id FROM operations)
+				AND (hold = 'size' OR id NOT IN (SELECT m.repo_id FROM memberships m JOIN sources s ON s.id = m.source_id WHERE s.kind = 'added'))
+				AND (history <> `+policyHistorySQL+` OR hold <> `+policyHoldSQL+`)
+			RETURNING id`, policyArgs(db.historyLimits())...)
+		if err != nil {
+			return false, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				return false, err
+			}
+			ids = append(ids, id)
+		}
+		return len(ids) > 0, rows.Err()
+	})
+	return ids, rev, err
+}
+
+// MoveFoldersNow makes the copies whose folders were left behind by "Update
+// working folders: never" due for an update, which moves them.
+func (db *DB) MoveFoldersNow(ctx context.Context, now time.Time) error {
+	_, err := db.write(ctx, func(tx *sql.Tx) (bool, error) {
+		_, err := tx.ExecContext(ctx, `UPDATE repos SET next_check_at = ? WHERE folder_state = 'updatesOff' AND removed_at IS NULL`, ts(now))
+		return false, err
+	})
+	return err
 }
 
 // RequestUpgrade marks current-only copies to get full history (spec

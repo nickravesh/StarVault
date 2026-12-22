@@ -2,6 +2,7 @@ package vault
 
 import (
 	"errors"
+	"log/slog"
 	"time"
 
 	"starvault/core/domain"
@@ -55,7 +56,13 @@ func (v *openVault) startListings(now time.Time) {
 		v.wg.Add(1)
 		go func(src index.Source) {
 			defer v.wg.Done()
+			began := time.Now()
 			retry := v.list(src)
+			attrs := []any{"source", src.ID, "ms", time.Since(began).Milliseconds()}
+			if !retry.IsZero() {
+				attrs = append(attrs, "again", retry.UTC().Format(time.RFC3339))
+			}
+			v.s.log.Info("star list read", attrs...)
 			v.mu.Lock()
 			delete(v.listing, src.ID)
 			if retry.IsZero() {
@@ -323,6 +330,9 @@ func (v *openVault) listProblem(sourceID int64, prob *domain.Problem) time.Time 
 	now := v.s.cfg.Now()
 	if v.ctx.Err() != nil {
 		return time.Time{}
+	}
+	if prob.Code != codeSourceStopped {
+		v.s.logProblem("star list", prob, slog.Int64("source", sourceID))
 	}
 	switch prob.Code {
 	case domain.CodeRateLimited:

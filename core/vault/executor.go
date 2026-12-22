@@ -49,6 +49,7 @@ func (v *openVault) download(ctx context.Context, w index.Work, staging string, 
 	if errors.As(err, &big) && ctx.Err() == nil {
 		// Far larger than GitHub said: wait for the user's OK (§3.7).
 		bg := context.Background()
+		v.ended(w.RepoID, outcomeHeld, domain.NewProblem(string(domain.HoldOversized), domain.ScopeRepo, "", big.Error()))
 		_, _ = v.db.CancelOperation(bg, w.RepoID)
 		if rev, err := v.db.HoldOversized(bg, w.RepoID, big.tree); err == nil {
 			v.s.changed(rev, w.RepoID)
@@ -71,6 +72,7 @@ func (v *openVault) download(ctx context.Context, w index.Work, staging string, 
 		v.mu.Lock()
 		v.diskNeed[w.RepoID] = need
 		v.mu.Unlock()
+		v.ended(w.RepoID, outcomeHeld, domain.NewProblem(domain.CodeDiskMargin, domain.ScopeRepo, "", err.Error()))
 		_, _ = v.db.CancelOperation(bg, w.RepoID)
 		if rev, err := v.db.SetHold(bg, w.RepoID, domain.HoldDisk); err == nil {
 			v.s.changed(rev, w.RepoID)
@@ -81,7 +83,13 @@ func (v *openVault) download(ctx context.Context, w index.Work, staging string, 
 }
 
 func (v *openVault) progress(repoID int64) func(gitengine.Progress) {
+	v.mu.Lock()
+	j := v.active[repoID]
+	v.mu.Unlock()
 	return func(p gitengine.Progress) {
+		if j != nil && p.Bytes > j.bytes.Load() {
+			j.bytes.Store(p.Bytes)
+		}
 		v.s.emit(Event{Progress: &Progress{RepoID: repoID, Phase: p.Phase, Percent: p.Percent, Bytes: p.Bytes}})
 	}
 }
@@ -100,6 +108,7 @@ func (v *openVault) place(ctx context.Context, w index.Work, staging string, cr 
 		return domain.Internal(err)
 	}
 	size, _ := gitengine.DiskUsage(staging)
+	v.received(w.RepoID, size)
 	head, branch, at, lfs, subs := v.git.FolderFacts(ctx, staging)
 	final := filepath.Join(v.path, filepath.FromSlash(folder))
 	if err := os.MkdirAll(filepath.Dir(final), 0o755); err != nil {
@@ -199,7 +208,7 @@ func (v *openVault) updateWith(ctx context.Context, w index.Work, run func(conte
 	now := v.s.cfg.Now()
 	ur, err := run(ctx, gitengine.UpdateRequest{
 		Dir: dir, FullName: w.FullName, History: w.History, DefaultBranch: w.DefaultBranch,
-		FolderHead: w.FolderHead, FolderBranch: w.FolderBranch, Progress: v.progress(w.RepoID), Now: now,
+		FolderHead: w.FolderHead, FolderBranch: w.FolderBranch, KeepFolder: v.advanced().KeepFolders, Progress: v.progress(w.RepoID), Now: now,
 	})
 	if err != nil {
 		v.failed(ctx, w, err)
@@ -302,6 +311,7 @@ func (v *openVault) failed(ctx context.Context, w index.Work, err error) {
 	// A vault that went away (a drive unplugged) fails every operation:
 	// not the repos' fault, so nothing is recorded against them.
 	if !v.present() {
+		v.ended(w.RepoID, outcomePostponed, domain.NewProblem(domain.CodeVaultMissing, domain.ScopeVault, "", ""))
 		if rev, err := v.db.CancelOperation(bg, w.RepoID); err == nil {
 			v.s.changed(rev, w.RepoID)
 		}
@@ -311,11 +321,13 @@ func (v *openVault) failed(ctx context.Context, w index.Work, err error) {
 	switch {
 	case ctx.Err() != nil && (p == nil || p.Code != domain.CodeDiskMargin):
 		// Quitting, paused or cancelled: not a failure of the repo.
+		v.ended(w.RepoID, outcomeCancelled, nil)
 		if rev, err := v.db.CancelOperation(bg, w.RepoID); err == nil {
 			v.s.changed(rev, w.RepoID)
 		}
 		return
 	case p != nil && (p.Code == domain.CodeOffline || p.Code == domain.CodeDiskMargin):
+		v.ended(w.RepoID, outcomePostponed, p)
 		v.mu.Lock()
 		v.offlineUntil = now.Add(v.s.cfg.Recheck)
 		v.mu.Unlock()
@@ -329,6 +341,7 @@ func (v *openVault) failed(ctx context.Context, w index.Work, err error) {
 		p = domain.Internal(err)
 		p.Scope = domain.ScopeRepo
 	}
+	v.ended(w.RepoID, outcomeFailed, p)
 	switch p.Code {
 	case domain.CodeGitThrottled:
 		v.conc.throttle(now)

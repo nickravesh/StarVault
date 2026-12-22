@@ -155,7 +155,7 @@ Run on 2026-12-21 on macOS 27.2 (Apple silicon), and on 2026-12-22 in CI on Wind
 
 ## 10. Phase 4 results
 
-Run on 2026-12-22 on macOS 27.2 (Apple silicon), against the fake GitHub. **CI passes on Ubuntu, not yet on Windows and macOS**; what it found is under "Found by CI".
+Run on 2026-12-22 on macOS 27.2 (Apple silicon), against the fake GitHub. **CI passes on Windows, Ubuntu and macOS** (`6f158ea`, the fourth run); what the first three found is under "Found by CI".
 
 **Every story in [01-experience.md](01-experience.md) was walked.** "Self-test" means a step of it in the real window, which CI repeats. "By eye" means looked at in the app, in a browser through Wails' server mode.
 
@@ -187,7 +187,7 @@ Run on 2026-12-22 on macOS 27.2 (Apple silicon), against the fake GitHub. **CI p
 - **Hostile READMEs:** the corpus in `core/readme/testdata/attacks.md` comes out with nothing that runs or loads. READMEs built to be slow stop being parsed after a second.
 - **Library and Find speed (P3):** the first CI run failed here: the slowest Find took 37 ms on Ubuntu (18 ms on this Mac), against a budget of 30 ms. After eight searches in a row the library's own order was forgotten, so the ninth sorted all 10,000 repos again. Now it's kept, and the sort itself is a third faster. The slowest Find now takes 11.1 ms on this Mac.
 - **The token's stores (P4)** are tested only in CI, so nobody's own Keychain is touched.
-- **The command line** works beside the app and after it quits. Its socket on Windows is untested until CI runs.
+- **The command line** works beside the app and after it quits. CI runs it on all three systems, so its socket works on Windows too.
 
 **Found by CI.** The first run (`f7aa504`):
 
@@ -197,11 +197,13 @@ Run on 2026-12-22 on macOS 27.2 (Apple silicon), against the fake GitHub. **CI p
 
 The second run (`2f75a25`) confirmed those three fixes. Ubuntu passed everything, with the slowest Find at 20.8 ms; it was 26.4 ms on Windows and 18.1 ms on macOS. Windows passed every test and the whole self-test. Two things failed:
 
-- **macOS:** ⌘⌫ did nothing in the self-test, the failure CI has had there since phase 3. The likely cause: on a slow start the window didn't know yet that it was on a Mac, and ignored every ⌘ shortcut. Making the window believe that gives the same failure on this Mac. Fixed, and waiting for the next run.
+- **macOS:** ⌘⌫ did nothing in the self-test, the failure CI has had there since phase 3. The likely cause: on a slow start the window didn't know yet that it was on a Mac, and ignored every ⌘ shortcut. Making the window believe that gives the same failure on this Mac. Fixed; the fourth run confirmed it.
 - **Windows:** in the Wails checklist, a click on a link in a README frame didn't reach the app within 0.7 s.
 
-The third run (`65b30ef`): Ubuntu passed everything again. **macOS didn't run**: GitHub had no machine free for 15 minutes and gave up, so the ⌘ fix is still unconfirmed there. Windows passed everything but the README link, which now had 15 s and a second click and still never arrived.
+The third run (`65b30ef`): Ubuntu passed everything again. **macOS didn't run**: GitHub had no machine free for 15 minutes and gave up, so it said nothing about the ⌘ fix. Windows passed everything but the README link, which now had 15 s and a second click and still never arrived.
 
-- **Windows:** so **README links did nothing there**. The likely cause is WebView2's older request filter, which Wails uses and Microsoft calls deprecated because of how it treats frames. On Windows the README's frame now has the app's origin, and still no scripts. The checklist tries that frame, and the self-test clicks a link in the real README there. Both pass on this Mac with that frame; Windows itself is waiting for the next run.
+- **Windows:** so **README links did nothing there**. The likely cause is WebView2's older request filter, which Wails uses and Microsoft calls deprecated because of how it treats frames. On Windows the README's frame now has the app's origin, and still no scripts. The checklist tries that frame, and the self-test clicks a link in the real README there.
+
+The fourth run (`6f158ea`) passed on all three systems: every test, the checklist, the 33 self-test steps on each, and the soak on Ubuntu (857 upstream changes, no lost refs). The slowest Find took 14.6 ms on Ubuntu, 16.1 ms on Windows and 18.1 ms on macOS. On Windows, a click in a frame without an origin still never arrived, and one in the new frame took 113 ms. The checklist keeps measuring both, so it shows when the stricter frame can come back.
 
 **Not checked:** a token made on the real GitHub (G11), a real avatar, terminals other than macOS's own, and the save dialog of Export Activity, which the self-test answers by itself.

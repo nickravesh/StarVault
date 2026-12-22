@@ -130,7 +130,7 @@ flowchart TD
 | `MoveVault(path)` / `CancelMove()` | Moves the vault to another folder or drive / stops a move that's still copying | `core/vault/move.go:49`, `:116` |
 | `UseVault(path)` | Closes the open vault and opens another | `core/vault/rebuild.go:306` |
 | `RebuildIndex()` | Builds the index again from the vault folder; the old one is moved aside | `core/vault/rebuild.go:267` |
-| `VerifyVault()` | Checks every copy fully, now | `core/vault/verify.go:29` |
+| `VerifyVault()` | Checks every copy fully, now | `core/vault/verify.go:30` |
 | `Settings()` / `UpdateSettings(patch)` | Keep updating with the window closed, start at login, notifications | `core/vault/commands.go:278`, `:285`; the shell applies start at login (`vaultservice.go:353`) |
 | `AnswerFirstClose(keepRunning, startAtLogin)` | Saves the first-close choice, then hides or quits | `vaultservice.go:364` (shell only) |
 | `Shell()` / `HideWindow()` / `Quit()` | Whether there's a tray; hide the window; quit | `vaultservice.go:380`, `:388`, `:395` (shell only) |

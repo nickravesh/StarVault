@@ -5,6 +5,8 @@ package platform
 import (
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"syscall"
 	"unsafe"
@@ -40,6 +42,10 @@ const (
 // Only fixed drives have one; elsewhere it fails and nothing is deleted. If
 // Windows can't recycle it (too big for the Recycle Bin), it asks before
 // deleting anything, and answering no fails the call.
+//
+// It clears the read-only mark of every file inside first: git makes its
+// packs and objects read-only, and Windows refuses to recycle a folder that
+// holds read-only files (0x78, access denied).
 func Trash(path string) error {
 	abs, err := filepath.Abs(path)
 	if err != nil {
@@ -51,6 +57,9 @@ func Trash(path string) error {
 	}
 	if t := windows.GetDriveType(root); t != driveFixed {
 		return fmt.Errorf("the drive of %s has no Recycle Bin", abs)
+	}
+	if err := clearReadOnly(abs); err != nil {
+		return err
 	}
 	from, err := syscall.UTF16FromString(abs)
 	if err != nil {
@@ -70,4 +79,19 @@ func Trash(path string) error {
 		return errors.New("moving to the Recycle Bin was cancelled")
 	}
 	return nil
+}
+
+// clearReadOnly makes every file at or under root writable. Links are left
+// alone, and not followed.
+func clearReadOnly(root string) error {
+	return filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil || info.Mode().Perm()&0o200 != 0 {
+			return err
+		}
+		return os.Chmod(p, 0o644)
+	})
 }

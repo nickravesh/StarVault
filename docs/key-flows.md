@@ -422,7 +422,7 @@ Both make the vault **read-only**: the library is drawn from this computer's ind
 
 Kept repos are looked after in the background, one at a time, only when nothing else runs (`upkeep`, `core/vault/verify.go:46`): a connectivity check about monthly, a full check of every object about quarterly, and a repack weekly. Anything else that wants the repo stops the check, which starts over later.
 
-**A damaged copy** is repaired from GitHub if GitHub still has the repo. `Repair` (`core/gitengine/verify.go:109`) fetches everything again into a clean scratch repository in staging, because git won't refetch over a damaged object it already holds. It moves the pack into the copy, promotes as an update does, and repacks. The old pack is deleted only once every object in it can be read from the new one. The copy is then checked again.
+**A damaged copy** is repaired from GitHub if GitHub still has the repo. `Repair` (`core/gitengine/verify.go:110`) fetches everything again into a clean scratch repository in staging, because git won't refetch over a damaged object it already holds. It moves the pack into the copy, promotes as an update does, and repacks. The old pack is deleted only once every object in it can be read from the new one. The copy is then checked again.
 
 **What GitHub can't replace** (history only a preserved version had, or a repo that's gone) stays as it is. `repos.damaged` records how many objects are damaged, the repo shows **Can't update** with a sentence, and one notification is sent.
 

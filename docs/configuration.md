@@ -58,7 +58,7 @@ When any of them is set, the app logs `development overrides: GitHub API …, gi
 
 `tools/fakegithub` prints `STARVAULT_GITHUB_API`, `STARVAULT_GIT_BASE` and `STARVAULT_FAKE_CONTROL` ([development.md](development.md#running-against-the-fake-github)).
 
-One variable belongs to the tests: `STARVAULT_TEST_TRASH=1` lets `TestTrash` put a folder in the **real** system Trash (`core/platform/trash_test.go:12`). Only CI sets it, so test runs never fill your Trash.
+One variable belongs to the tests: `STARVAULT_TEST_TRASH=1` lets `TestTrash` put a folder in the **real** system Trash (`core/platform/trash_test.go:13`). Only CI sets it, so test runs never fill your Trash.
 
 ### Build and dev-server variables
 

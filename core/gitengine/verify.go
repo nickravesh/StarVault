@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -162,7 +163,14 @@ func (e *Engine) refetchInto(ctx context.Context, req UpdateRequest, scratch str
 			if _, err := os.Stat(base + ext); err != nil {
 				continue
 			}
-			if err := os.Rename(base+ext, filepath.Join(into, filepath.Base(base)+ext)); err != nil {
+			to := filepath.Join(into, filepath.Base(base)+ext)
+			// GitHub may send the very pack the copy has, under the same
+			// name. git makes packs read-only, and Windows won't rename
+			// over a read-only file.
+			if err := os.Chmod(to, 0o644); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return domain.Internal(fmt.Errorf("repair: %w", err))
+			}
+			if err := os.Rename(base+ext, to); err != nil {
 				return domain.Internal(fmt.Errorf("repair: %w", err))
 			}
 		}

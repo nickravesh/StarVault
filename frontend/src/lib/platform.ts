@@ -21,6 +21,7 @@ export function hasMod(e: KeyboardEvent): boolean {
 export const keys = {
   mod: isMac ? "⌘" : "Ctrl+",
   alt: isMac ? "⌥" : "Alt+",
+  shift: isMac ? "⇧" : "Shift+",
   ret: isMac ? "↩" : "Enter",
   del: isMac ? "⌫" : "Backspace",
 };

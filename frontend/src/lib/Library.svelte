@@ -13,17 +13,19 @@
   import RemovedView from "./Removed.svelte";
   import Confirm from "./Confirm.svelte";
   import SettingsDialog from "./Settings.svelte";
+  import Sidebar from "./Sidebar.svelte";
+  import MenuButton from "./MenuButton.svelte";
+  import AddProfile from "./AddProfile.svelte";
   import { VS, asProblem, onChange, onProgress } from "./api";
-  import { ATTENTION, STATUS, UNSTARRED } from "./status";
   import { pausedUntil, summaryLine, type Action, type Sample } from "./summary";
   import { clock } from "./clock.svelte";
   import { ShellCommand } from "$bindings/events";
   import { PauseChoice } from "$bindings/starvault/core/vault/models";
   import { bytes, count, plural } from "./format";
   import { hasMod, keys } from "./platform";
-  import { Status } from "$bindings/starvault/core/domain/models";
+  import { SourceKind, Status } from "$bindings/starvault/core/domain/models";
   import type { Problem } from "$bindings/starvault/core/domain/models";
-  import { Sort } from "$bindings/starvault/core/index/models";
+  import { Sort, type Source } from "$bindings/starvault/core/index/models";
   import type { Progress, RepoView, Summary, VaultInfo } from "$bindings/starvault/core/vault/models";
   import type { Opener } from "$bindings/starvault/core/platform/models";
 
@@ -50,16 +52,23 @@
   let samples: Sample[] = [];
   let bannerSeen = $state(0);
   let view = $state<"library" | "activity" | "removed">("library");
-  // What an action just did, for 10 seconds: after Remove, with Undo for the
-  // repos in ids (spec §3.6).
-  let notice = $state<{ text: string; ids: number[] } | null>(null);
+  // What an action just did, for 10 seconds, with Undo if it can be undone
+  // (spec §3.6).
+  let notice = $state<{ text: string; undo?: () => Promise<void> } | null>(null);
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
   // A question before something that can't be undone or may lose the only
   // copy of something.
-  let asking = $state<{ sentence: string; confirm: string; run: () => void; destructive?: boolean } | null>(null);
+  type Question = {
+    sentence: string;
+    confirm: string;
+    run: () => void;
+    destructive?: boolean;
+    /** other is a second answer that also does something. */
+    other?: { label: string; run: () => void };
+  };
+  let asking = $state<Question | null>(null);
   let settingsOpen = $state(false);
-  let pauseMenu = $state(false);
-  let pauseArea = $state<HTMLElement | null>(null);
+  let adding = $state<"" | "profile">("");
   const progress = new SvelteMap<number, Progress>();
 
   let list = $state<RepoList | null>(null);
@@ -203,7 +212,10 @@
         }
       }
       const text = res.removed.length === 1 ? `Removed ${res.names[0]}.` : `Removed ${plural(res.removed.length, "repo", "repos")}.`;
-      say(text, res.removed);
+      say(text, async () => {
+        await VS.Restore(res.removed);
+        select(res.removed[0]);
+      });
       if (res.problem) actionProblem = res.problem;
       tick().then(() => list?.focus());
     } catch (e) {
@@ -216,22 +228,70 @@
     }
   }
 
-  // say shows a notice at the bottom of the window, with Undo for ids.
-  function say(text: string, ids: number[] = []) {
-    notice = { text, ids };
+  // say shows a notice at the bottom of the window.
+  function say(text: string, undo?: () => Promise<void>) {
+    notice = { text, undo };
     clearTimeout(noticeTimer);
     noticeTimer = setTimeout(() => (notice = null), 10_000);
   }
 
-  function undoRemove() {
-    if (!notice) return;
-    const ids = notice.ids;
+  function undo() {
+    const back = notice?.undo;
     notice = null;
     clearTimeout(noticeTimer);
+    if (back) act(back);
+  }
+
+  // askStop asks what happens to a profile's repos before it's no longer
+  // followed (story 1.4). Keeping them is the default.
+  function askStop(src: Source) {
     act(async () => {
-      await VS.Restore(ids);
-      select(ids[0]);
+      const p = await VS.PreviewStop(src.id);
+      const waiting = p.pending > 0 ? ` ${plural(p.pending, "repo that isn't downloaded yet leaves", "repos that aren't downloaded yet leave")} the library.` : "";
+      if (p.kept === 0) {
+        asking = {
+          sentence: `Stop following @${p.login}?${waiting}`,
+          confirm: "Stop following",
+          destructive: false,
+          run: () => stop(src, true),
+        };
+        return;
+      }
+      asking = {
+        sentence:
+          `Stop following @${p.login}? Keep ${p.kept === 1 ? "the repo" : `the ${count(p.kept)} repos`} (${bytes(p.keptBytes)}) only they starred in your vault, or remove ${p.kept === 1 ? "it" : "them"}?` +
+          waiting,
+        confirm: p.kept === 1 ? "Keep it" : "Keep them",
+        destructive: false,
+        run: () => stop(src, true),
+        other: { label: p.kept === 1 ? "Remove it" : "Remove them", run: () => stop(src, false) },
+      };
     });
+  }
+
+  async function stop(src: Source, keep: boolean, confirmed = false) {
+    actionProblem = null;
+    try {
+      const res = await VS.RemoveSource(src.id, keep, confirmed);
+      if (filter === `from:@${src.login}`) setFilter("");
+      const n = res.removed.length;
+      if (selectedId !== null && res.removed.includes(selectedId)) {
+        selectedId = null;
+        selected = null;
+      }
+      say(`Stopped following @${src.login}${n > 0 ? ` and removed ${plural(n, "repo", "repos")}` : ""}.`, async () => {
+        if (n > 0) await VS.Restore(res.removed);
+        await VS.AddSource(src.login);
+      });
+      if (res.problem) actionProblem = res.problem;
+    } catch (e) {
+      const p = asProblem(e);
+      if (p.code === "repo.irreplaceable") {
+        asking = { sentence: p.sentence, confirm: "Remove", run: () => stop(src, false, true) };
+      } else {
+        actionProblem = p;
+      }
+    }
   }
 
   function emptyRemoved() {
@@ -263,7 +323,7 @@
       case "removeSelected": {
         // Not while typing: there ⌘⌫ deletes text.
         const el = document.activeElement as HTMLElement | null;
-        if (settingsOpen || asking || view !== "library" || el?.closest("input, textarea, [contenteditable]")) return;
+        if (settingsOpen || asking || adding || view !== "library" || el?.closest("input, textarea, [contenteditable]")) return;
         if (selectedId !== null) remove([selectedId]);
         return;
       }
@@ -275,6 +335,9 @@
         return;
       case "updateAll":
         act(() => VS.UpdateNow([]));
+        return;
+      case "addProfile":
+        if (!settingsOpen && !asking && !adding) adding = "profile";
         return;
       case "verifyVault":
         act(() => VS.VerifyVault());
@@ -309,7 +372,6 @@
   }
 
   function pause(choice: PauseChoice) {
-    pauseMenu = false;
     act(async () => {
       await VS.Pause(choice);
     });
@@ -350,7 +412,9 @@
             : "updateSelected"
           : k === "y"
             ? "activity"
-            : k === ","
+            : k === "n" && e.shiftKey
+              ? "addProfile"
+              : k === ","
               ? "settings"
               : e.key === "Backspace" && !inFind && !inOtherField
                 ? "removeSelected"
@@ -361,7 +425,7 @@
         return;
       }
     }
-    if (settingsOpen) return;
+    if (settingsOpen || asking || adding) return;
     if (view !== "library") return;
     if (inOtherField) return;
     switch (e.key) {
@@ -405,8 +469,8 @@
   }
 
   let counts = $derived(summary?.counts);
-  let attention = $derived(ATTENTION.filter((s) => (counts?.byStatus[s] ?? 0) > 0));
-  let unstarred = $derived(counts?.unstarred ?? 0);
+  let sources = $derived(summary?.vault.sources ?? vault.sources);
+  let profiles = $derived(sources.filter((s) => s.kind === SourceKind.SourceStars));
   let showBanner = $derived(!!counts && counts.currentOnly > bannerSeen);
 
   function dismissBanner() {
@@ -419,17 +483,11 @@
     if (total > 0 || !summary) return "";
     if (find.trim() || filter) return `No repos match “${query}”.`;
     if (listing) return "Finding your stars…";
-    const src = vault.sources[0];
-    return src ? `@${src.login} hasn't starred anything yet.` : "No repos yet.";
+    return profiles.length === 1 ? `@${profiles[0].login} hasn't starred anything yet.` : "No repos yet.";
   });
 </script>
 
-<svelte:window
-  {onkeydown}
-  onpointerdown={(e) => {
-    if (pauseMenu && !pauseArea?.contains(e.target as Node)) pauseMenu = false;
-  }}
-/>
+<svelte:window {onkeydown} />
 
 <div class="grid h-full grid-rows-[auto_auto_minmax(0,1fr)] auto-rows-auto">
   <header class="flex items-center gap-3 border-b px-3 py-2">
@@ -448,7 +506,13 @@
         class="h-7 pl-8 text-[13px] md:text-[13px]"
       />
     </div>
-    <div class="w-[188px]"></div>
+    <div class="flex w-[188px] justify-end">
+      <MenuButton
+        class="hover:bg-accent rounded-md border px-2.5 py-1 disabled:opacity-50"
+        items={[{ label: "GitHub profile…", keys: `${keys.shift}${keys.mod}N`, run: () => command("addProfile") }]}
+        >Add <span aria-hidden="true">▾</span></MenuButton
+      >
+    </div>
   </header>
 
   <div>
@@ -477,45 +541,15 @@
   </div>
 
   <div class="grid min-h-0 grid-cols-[200px_minmax(0,1fr)_320px]">
-    <nav class="bg-sidebar overflow-y-auto border-r px-2 py-2" aria-label="Library">
-      <h3 class="text-muted-foreground m-0 mx-2 mt-1 mb-1 text-[11px] font-medium tracking-wide uppercase">Library</h3>
-      <button type="button" class="side {filter === '' ? 'bg-selection' : ''}" aria-current={filter === ""} onclick={() => setFilter("")}>
-        <span>All repos</span><span class="text-muted-foreground">{count(counts?.total ?? 0)}</span>
-      </button>
-      {#each attention as s (s)}
-        {@const st = STATUS[s]}
-        <button
-          type="button"
-          class="side {filter === st.filter ? 'bg-selection' : ''}"
-          aria-current={filter === st.filter}
-          onclick={() => setFilter(st.filter)}
-        >
-          <span><span class={st.cls} aria-hidden="true">{st.glyph}</span> {st.word}</span>
-          <span class="text-muted-foreground">{count(counts?.byStatus[s] ?? 0)}</span>
-        </button>
-      {/each}
-      {#if unstarred > 0}
-        <button
-          type="button"
-          class="side {filter === UNSTARRED.filter ? 'bg-selection' : ''}"
-          aria-current={filter === UNSTARRED.filter}
-          onclick={() => setFilter(UNSTARRED.filter)}
-        >
-          <span><span class="text-muted-foreground" aria-hidden="true">{UNSTARRED.glyph}</span> {UNSTARRED.word}</span>
-          <span class="text-muted-foreground">{count(unstarred)}</span>
-        </button>
-      {/if}
-      {#if vault.sources.length}
-        <h3 class="text-muted-foreground m-0 mx-2 mt-4 mb-1 text-[11px] font-medium tracking-wide uppercase">Stars from</h3>
-        {#each vault.sources as src (src.id)}
-          {@const f = `from:@${src.login}`}
-          <button type="button" class="side {filter === f ? 'bg-selection' : ''}" aria-current={filter === f} onclick={() => setFilter(f)}>
-            <span class="truncate">@{src.login}</span>
-            {#if vault.sources.length === 1}<span class="text-muted-foreground">{count(counts?.total ?? 0)}</span>{/if}
-          </button>
-        {/each}
-      {/if}
-    </nav>
+    <Sidebar
+      {counts}
+      {sources}
+      problems={summary?.sourceProblems ?? {}}
+      {filter}
+      readOnly={!!summary?.mode}
+      onfilter={setFilter}
+      onstop={askStop}
+    />
 
     {#if view === "activity"}
       <div class="col-span-2 min-h-0">
@@ -606,8 +640,8 @@
   {#if notice}
     <div class="bg-background flex items-center gap-3 border-t px-4 py-1.5" role="status">
       <span class="min-w-0 truncate">{notice.text}</span>
-      {#if notice.ids.length}
-        <button type="button" class="text-link shrink-0 hover:underline" onclick={undoRemove}>Undo</button>
+      {#if notice.undo}
+        <button type="button" class="text-link shrink-0 hover:underline" onclick={undo}>Undo</button>
       {/if}
       <span class="flex-1"></span>
       <button type="button" class="text-muted-foreground shrink-0 hover:underline" onclick={() => (notice = null)}>Dismiss</button>
@@ -625,36 +659,17 @@
       <button type="button" class="text-link shrink-0 hover:underline" onclick={() => runAction(a)}>{a.label}</button>
     {/each}
     <span class="flex-1"></span>
-    <span bind:this={pauseArea} class="contents">
-      {#if !paused}
-        <button
-          type="button"
-          class="shrink-0 hover:underline"
-          aria-haspopup="menu"
-          aria-expanded={pauseMenu}
-          onclick={() => (pauseMenu = !pauseMenu)}>Pause updates</button
-        >
-      {/if}
-      {#if pauseMenu}
-        <!-- svelte-ignore a11y_no_static_element_interactions -->
-        <div
-          class="bg-background absolute right-3 bottom-8 z-10 flex flex-col rounded-md border p-1 shadow-lg"
-          role="menu"
-          tabindex="-1"
-          onfocusout={(e) => {
-            if (!e.currentTarget.contains(e.relatedTarget as Node)) pauseMenu = false;
-          }}
-          onkeydown={(e) => {
-            if (e.key === "Escape") pauseMenu = false;
-          }}
-        >
-          <!-- svelte-ignore a11y_autofocus -->
-          <button type="button" role="menuitem" class="menuitem" autofocus onclick={() => pause(PauseChoice.PauseHour)}>For 1 hour</button>
-          <button type="button" role="menuitem" class="menuitem" onclick={() => pause(PauseChoice.PauseTomorrow)}>Until tomorrow</button>
-          <button type="button" role="menuitem" class="menuitem" onclick={() => pause(PauseChoice.PauseResumed)}>Until I resume</button>
-        </div>
-      {/if}
-    </span>
+    {#if !paused}
+      <MenuButton
+        side="above"
+        class="shrink-0 hover:underline"
+        items={[
+          { label: "For 1 hour", run: () => pause(PauseChoice.PauseHour) },
+          { label: "Until tomorrow", run: () => pause(PauseChoice.PauseTomorrow) },
+          { label: "Until I resume", run: () => pause(PauseChoice.PauseResumed) },
+        ]}>Pause updates</MenuButton
+      >
+    {/if}
   </footer>
 </div>
 
@@ -668,39 +683,27 @@
     }}
   />
 {/if}
+{#if adding === "profile"}
+  <AddProfile
+    free={Math.max(0, (summary?.disk.free ?? 0) - (summary?.disk.margin ?? 0))}
+    followed={profiles.map((s) => s.login)}
+    onadded={(login) => {
+      setFilter("");
+      say(`Keeping the stars of @${login}.`);
+    }}
+    onclose={() => (adding = "")}
+  />
+{/if}
 {#if asking}
   {@const a = asking}
   <Confirm
     sentence={a.sentence}
     confirm={a.confirm}
     destructive={a.destructive ?? true}
+    other={a.other}
     onconfirm={a.run}
-    onclose={() => (asking = null)}
+    onclose={() => {
+      if (asking === a) asking = null;
+    }}
   />
 {/if}
-
-<style>
-  .side {
-    display: flex;
-    width: 100%;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 4px 8px;
-    border-radius: 6px;
-    text-align: left;
-  }
-  .side:hover:not(.bg-selection) {
-    background: var(--accent);
-  }
-  .menuitem {
-    padding: 4px 10px;
-    border-radius: 4px;
-    text-align: left;
-    color: var(--foreground);
-  }
-  .menuitem:hover,
-  .menuitem:focus-visible {
-    background: var(--selection);
-    outline: none;
-  }
-</style>

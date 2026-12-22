@@ -101,6 +101,13 @@ func (f *FakeGitHub) AddUser(u *FakeUser) {
 	}
 }
 
+// RemoveUser makes GitHub answer 404 for a user: renamed or deleted.
+func (f *FakeGitHub) RemoveUser(login string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.users, strings.ToLower(login))
+}
+
 // AddRepo registers a repo that nobody has starred.
 func (f *FakeGitHub) AddRepo(r *FakeRepo) {
 	f.mu.Lock()

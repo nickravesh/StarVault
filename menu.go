@@ -43,8 +43,11 @@ func (sh *shell) appMenu() *application.Menu {
 		app.AddRole(application.UnHide)
 		app.AddSeparator()
 		app.Add("Quit StarVault").SetAccelerator("CmdOrCtrl+q").OnClick(quit)
-	} else {
-		file := m.AddSubmenu("File")
+	}
+	file := m.AddSubmenu("File")
+	file.Add("Add GitHub Profile…").SetAccelerator("CmdOrCtrl+Shift+n").OnClick(command("addProfile"))
+	if !isMac {
+		file.AddSeparator()
 		file.Add("Settings…").SetAccelerator("CmdOrCtrl+,").OnClick(command("settings"))
 		file.AddSeparator()
 		file.Add("Quit StarVault").SetAccelerator("CmdOrCtrl+q").OnClick(quit)

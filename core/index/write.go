@@ -161,19 +161,33 @@ func (db *DB) Forget(ctx context.Context, ids []int64) (int64, error) {
 	})
 }
 
-// KnownGitHubIDs says which of these repos the library already has.
-func (db *DB) KnownGitHubIDs(ctx context.Context, githubIDs []int64) (map[int64]bool, error) {
-	rows, err := db.r.QueryContext(ctx, `SELECT github_id FROM repos WHERE removed_at IS NULL
-		AND github_id IN (SELECT value FROM json_each(?))`, jsonIDs(githubIDs))
+// Known says which of these repos the index knows; the value is true for
+// those in the library, and false for those the user removed.
+func (db *DB) Known(ctx context.Context, githubIDs []int64) (map[int64]bool, error) {
+	rows, err := db.r.QueryContext(ctx, `SELECT github_id, removed_at IS NULL FROM repos
+		WHERE github_id IN (SELECT value FROM json_each(?))`, jsonIDs(githubIDs))
 	if err != nil {
 		return nil, err
 	}
-	ids, err := scanIDs(rows)
-	out := make(map[int64]bool, len(ids))
-	for _, id := range ids {
-		out[id] = true
+	defer rows.Close()
+	out := map[int64]bool{}
+	for rows.Next() {
+		var id int64
+		var inLibrary bool
+		if err := rows.Scan(&id, &inLibrary); err != nil {
+			return nil, err
+		}
+		out[id] = inLibrary
 	}
-	return out, err
+	return out, rows.Err()
+}
+
+// DiskBytesOf is what these repos' copies use.
+func (db *DB) DiskBytesOf(ctx context.Context, ids []int64) (int64, error) {
+	var n int64
+	err := db.r.QueryRowContext(ctx, `SELECT COALESCE(SUM(disk_bytes), 0) FROM repos WHERE id IN (SELECT value FROM json_each(?))`,
+		jsonIDs(ids)).Scan(&n)
+	return n, err
 }
 
 // Sources lists the vault's current sources.

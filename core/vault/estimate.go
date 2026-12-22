@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"starvault/core/domain"
 	"starvault/core/github"
@@ -15,18 +16,22 @@ import (
 // Estimate is the welcome screen's space breakdown, filled in as the star
 // list arrives (spec §3.1).
 type Estimate struct {
-	Login      string                `json:"login"`
-	Stars      int                   `json:"stars"` // from the profile; -1 if unknown
-	PagesDone  int                   `json:"pagesDone"`
-	PagesTotal int                   `json:"pagesTotal"` // 0 until known
-	Done       bool                  `json:"done"`
-	Breakdown  domain.SpaceBreakdown `json:"breakdown"`
-	Problem    *domain.Problem       `json:"problem,omitempty"`
+	Login      string `json:"login"`
+	Stars      int    `json:"stars"` // from the profile; -1 if unknown
+	PagesDone  int    `json:"pagesDone"`
+	PagesTotal int    `json:"pagesTotal"` // 0 until known
+	Done       bool   `json:"done"`
+	// InVault counts the listed repos the open vault already has. They, and
+	// repos the user removed, aren't in Breakdown: they won't download.
+	InVault   int                   `json:"inVault"`
+	Breakdown domain.SpaceBreakdown `json:"breakdown"`
+	Problem   *domain.Problem       `json:"problem,omitempty"`
 }
 
 // estimate fetches a star list ahead of vault creation. Its pages are
 // reused by CreateVault, so nothing is fetched twice.
 type estimate struct {
+	at     time.Time // when it was started
 	mu     sync.Mutex
 	state  Estimate
 	pages  []github.StarPage
@@ -45,6 +50,10 @@ func (s *Service) LookupProfile(ctx context.Context, input string) (domain.Profi
 	return p, nil
 }
 
+// estimateFor is how long an estimate is reused: after that the star list
+// may have changed, and so may the vault it's compared with.
+const estimateFor = 10 * time.Minute
+
 func (s *Service) startEstimate(p domain.Profile) *estimate {
 	key := strings.ToLower(p.Login)
 	s.mu.Lock()
@@ -53,13 +62,13 @@ func (s *Service) startEstimate(p domain.Profile) *estimate {
 		e.mu.Lock()
 		failed := e.state.Problem != nil && !e.state.Done
 		e.mu.Unlock()
-		if !failed {
+		if !failed && s.cfg.Now().Sub(e.at) < estimateFor {
 			return e
 		}
 		e.cancel()
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	e := &estimate{state: Estimate{Login: p.Login, Stars: p.Stars}, cancel: cancel, done: make(chan struct{})}
+	e := &estimate{at: s.cfg.Now(), state: Estimate{Login: p.Login, Stars: p.Stars}, cancel: cancel, done: make(chan struct{})}
 	s.ests[key] = e
 	go s.runEstimate(ctx, e)
 	return e
@@ -69,13 +78,15 @@ func (s *Service) runEstimate(ctx context.Context, e *estimate) {
 	defer close(e.done)
 	for page := 1; ; page++ {
 		sp, prob := s.cfg.GitHub.Stars(ctx, e.state.Login, page, "")
-		e.mu.Lock()
 		if prob != nil {
+			e.mu.Lock()
 			e.state.Problem = prob
 			e.mu.Unlock()
 			s.emit(Event{Change: &Change{Estimate: e.state.Login}})
 			return
 		}
+		known := s.known(ctx, githubIDs(sp.Repos))
+		e.mu.Lock()
 		e.pages = append(e.pages, sp)
 		e.state.PagesDone = page
 		if sp.LastPage > 0 {
@@ -84,7 +95,12 @@ func (s *Service) runEstimate(ctx context.Context, e *estimate) {
 			e.state.PagesTotal = page
 		}
 		for _, r := range sp.Repos {
-			e.state.Breakdown.Add(r.SizeKB)
+			switch inLibrary, ok := known[r.ID]; {
+			case inLibrary:
+				e.state.InVault++
+			case !ok:
+				e.state.Breakdown.Add(r.SizeKB)
+			}
 		}
 		last := len(sp.Repos) < domain.StarsPerPage || (sp.LastPage > 0 && page >= sp.LastPage)
 		if last {
@@ -97,6 +113,17 @@ func (s *Service) runEstimate(ctx context.Context, e *estimate) {
 			return
 		}
 	}
+}
+
+// known says which repos the open vault knows, and which of those are in its
+// library rather than removed. With no vault open it knows none.
+func (s *Service) known(ctx context.Context, githubIDs []int64) map[int64]bool {
+	v, prob := s.vault()
+	if prob != nil {
+		return nil
+	}
+	known, _ := v.db.Known(ctx, githubIDs)
+	return known
 }
 
 // Estimate returns the current estimate for a login, or a problem if no

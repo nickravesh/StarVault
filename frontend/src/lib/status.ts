@@ -19,6 +19,21 @@ export const ATTENTION = [Status.StatusGone, Status.StatusNeedsOK, Status.Status
 /** The filter for repos that left every source. */
 export const UNSTARRED = { glyph: "☆", word: "No longer starred", filter: "is:unstarred" };
 
+/** The filter for repos only profiles no longer followed list. */
+export const UNFOLLOWED = { glyph: "○", word: "No longer followed", filter: "is:unfollowed" };
+
+/** sourceNames says where a repo comes from: "@maya-dev, Added by you" or
+ * "@sam-ops, no longer followed". */
+export function sourceNames(sources: string[]): string {
+  return sources
+    .map((s) => {
+      if (s === "added") return "Added by you";
+      const stopped = s.startsWith("stopped:");
+      return `@${s.replace(/^(stars|stopped):/, "")}${stopped ? ", no longer followed" : ""}`;
+    })
+    .join("; ");
+}
+
 export const CURRENT_ONLY =
   "Current version only: you have today's files. Earlier versions, and protection if GitHub's history is rewritten, need full history.";
 
@@ -110,6 +125,7 @@ export function clauses(r: RepoView, now: number): Clause[] {
   }
   if (r.previousName) out.push({ text: `Now called ${r.fullName}. Its folder still has the old name.`, action: "move" });
   if (r.unstarred) out.push({ text: "No longer starred. It's kept." });
+  if (r.unfollowed) out.push({ text: "You no longer follow the profile it came from. It's kept, and still updates." });
   if (r.lfs) out.push({ text: "Large files stored with Git LFS aren't kept, only their pointers." });
   return out;
 }

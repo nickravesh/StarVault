@@ -4,7 +4,7 @@
   // Return opens, ⌥⌘R shows the folder, ⌘R updates now.
   import { Clipboard } from "@wailsio/runtime";
   import { Button } from "$lib/components/ui/button";
-  import { PRESERVED, STATUS, clauses, refName, sentence } from "./status";
+  import { PRESERVED, STATUS, clauses, refName, sourceNames, sentence } from "./status";
   import { bytes, date, exact, relTime, splitName } from "./format";
   import { clock } from "./clock.svelte";
   import { keys } from "./platform";
@@ -93,9 +93,7 @@
   let upgradable = $derived(
     kept && repo.history === History.HistoryCurrent && !repo.upgradeRequested && repo.status !== Status.StatusGone,
   );
-  let from = $derived(
-    repo.sources.map((s) => (s === "added" ? "Added by you" : "@" + s.replace(/^stars:/, ""))).join(", "),
-  );
+  let from = $derived(sourceNames(repo.sources));
 </script>
 
 <div class="flex flex-col gap-3 p-4">

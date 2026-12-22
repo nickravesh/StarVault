@@ -93,6 +93,25 @@ func main() {
 		})
 	}
 	gh.AddUser(u)
+	// A second profile to follow: a few repos of their own, and some that
+	// the first one starred too.
+	sam := &testsupport.FakeUser{ID: 9002, Login: "sam-ops", Name: "Sam Ops"}
+	for i := range 6 {
+		full := fmt.Sprintf("samsown/%s", words[i])
+		if err := fx.Add(testsupport.FixtureSpec{FullName: full, Commits: 2,
+			Files: map[string]string{"README.md": "# " + full + "\n\nOne of Sam's own.\n"}}); err != nil {
+			log.Fatalf("fixture %s: %v", full, err)
+		}
+		sam.Starred = append(sam.Starred, testsupport.FakeStar{StarredAt: now.Add(-time.Duration(i) * 11 * time.Hour),
+			Repo: &testsupport.FakeRepo{ID: int64(5000 + i), FullName: full, SizeKB: int64(30 + i), DefaultBranch: "main",
+				Description: "A tool Sam uses", Language: langs[i%len(langs)], Topics: []string{"ops"}, PushedAt: now.Add(-time.Duration(i) * time.Hour), Stars: 3 * i}})
+	}
+	for i := 1; i < len(u.Starred) && i < 12; i += 2 {
+		if u.Starred[i].Repo.SizeKB < 100<<10 {
+			sam.Starred = append(sam.Starred, testsupport.FakeStar{Repo: u.Starred[i].Repo, StarredAt: now.Add(-time.Duration(100+i) * time.Hour)})
+		}
+	}
+	gh.AddUser(sam)
 	world := testsupport.NewWorld(gh, fx, *login)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -103,7 +122,7 @@ func main() {
 
 	fmt.Printf("STARVAULT_GITHUB_API=%s\nSTARVAULT_GIT_BASE=%s\n", gh.URL(), fx.BaseURL())
 	fmt.Printf("STARVAULT_FAKE_CONTROL=http://%s\n", ln.Addr())
-	fmt.Printf("Fake user: %s (%d stars). Ctrl-C to stop.\n", *login, *n)
+	fmt.Printf("Fake users: %s (%d stars) and sam-ops (%d). Ctrl-C to stop.\n", *login, *n, len(sam.Starred))
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()

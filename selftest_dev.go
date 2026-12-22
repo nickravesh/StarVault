@@ -80,7 +80,7 @@ func startSelfTest(app *application.App, win *application.WebviewWindow, vs *Vau
 	timeout := selfTestTimeout
 	if control, ok := livingEnabled(); ok {
 		t.controlURL = control
-		timeout += livingTimeout*2 + 5*time.Minute + safeTotal
+		timeout += livingTimeout*2 + 5*time.Minute + safeTotal + breadthTotal
 	}
 	if t.vaultDir == "" || os.Getenv("STARVAULT_DATA_DIR") == "" {
 		log.Fatal("self-test: set STARVAULT_SELFTEST_VAULT and STARVAULT_DATA_DIR, so it never touches real data")
@@ -228,8 +228,10 @@ func (t *selfTest) afterOpen() {
 	}
 	if t.controlURL != "" {
 		t.note("livingStarted")
-		if t.living() {
-			t.safe()
+		// STARVAULT_SELFTEST_ONLY=breadth goes straight to that scenario,
+		// while working on it.
+		if os.Getenv("STARVAULT_SELFTEST_ONLY") == "breadth" || t.living() && t.safe() {
+			t.breadth()
 		}
 	}
 	t.finish("")

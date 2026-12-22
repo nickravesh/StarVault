@@ -34,15 +34,15 @@ const (
 	safeTotal       = 10 * time.Minute
 )
 
-// safe runs the scenario. It stops at the first step that fails: the ones
-// after it build on it.
-func (t *selfTest) safe() {
-	ctx := context.Background()
+// step is one step of a scenario.
+type step struct {
+	name string
+	run  func(context.Context) error
+}
+
+func (t *selfTest) safe() bool {
 	t.note("safeStarted")
-	for _, s := range []struct {
-		name string
-		run  func(context.Context) error
-	}{
+	ok := t.scenario("Big and safe", []step{
 		{"a 20 GB repo waits, and downloads its current version when allowed", t.safeAllow},
 		{"Get full history on a current-version-only repo", t.safeFullHistory},
 		{"Remove, Undo, Remove again, and Restore from View → Removed", t.safeRemove},
@@ -52,7 +52,18 @@ func (t *selfTest) safe() {
 		{"Rebuild index loses nothing", t.safeRebuild},
 		{"Move vault copies, verifies, and opens repos from the new place", t.safeMove},
 		{"Verify Vault Now finds every copy intact", t.safeVerify},
-	} {
+	})
+	if ok {
+		t.note("safeDone")
+	}
+	return ok
+}
+
+// scenario runs steps in order. It stops at the first that fails: the ones
+// after it build on it.
+func (t *selfTest) scenario(title string, steps []step) bool {
+	ctx := context.Background()
+	for _, s := range steps {
 		began := time.Now()
 		err := s.run(ctx)
 		detail := fmt.Sprintf("%.1f s", time.Since(began).Seconds())
@@ -64,13 +75,13 @@ func (t *selfTest) safe() {
 		}
 		log.Printf("self-test: %s: %s", s.name, detail)
 		t.mu.Lock()
-		t.livingChecks = append(t.livingChecks, check{Name: "Big and safe: " + s.name, Pass: err == nil, Detail: detail})
+		t.livingChecks = append(t.livingChecks, check{Name: title + ": " + s.name, Pass: err == nil, Detail: detail})
 		t.mu.Unlock()
 		if err != nil {
-			return
+			return false
 		}
 	}
-	t.note("safeDone")
+	return true
 }
 
 func (t *selfTest) safeRepo(ctx context.Context, name string) (vault.RepoView, error) {

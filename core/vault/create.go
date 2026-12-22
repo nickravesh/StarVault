@@ -143,11 +143,16 @@ type openVault struct {
 	listings map[int64]*ListingState
 	// listing marks star lists being read; listAt overrides when a source's
 	// next reading is due (after a problem, or now after a wake).
-	listing      map[int64]bool
-	listAt       map[int64]time.Time
-	suspectNoted map[int64]time.Time
-	active       map[int64]*job
-	probing      map[int64]bool
+	listing map[int64]bool
+	// allotted is how much of the hourly API budget each star list being
+	// read may still spend; sourceProblems are problems with one profile
+	// (its account is gone from GitHub), which don't concern the others.
+	allotted       map[int64]int
+	sourceProblems map[int64]*domain.Problem
+	listAt         map[int64]time.Time
+	suspectNoted   map[int64]time.Time
+	active         map[int64]*job
+	probing        map[int64]bool
 	// locked are repos a user command is changing (Switch, Move folder).
 	locked map[int64]bool
 	// requested are repos the user asked to update now.
@@ -347,23 +352,9 @@ func (s *Service) CreateVaultWithLimit(ctx context.Context, path, login string, 
 	}
 	_, _ = db.AddActivity(ctx, "vaultCreated", 0, src.ID, map[string]any{"path": clean}, now)
 	// Reuse what the welcome screen already fetched.
-	pages := s.takePages(profile.Login)
-	complete := false
-	for i, sp := range pages {
-		if _, _, err := db.UpsertStars(ctx, src.ID, sp.Repos, now); err != nil {
-			db.Close()
-			return VaultInfo{}, domain.Internal(err)
-		}
-		_ = db.RecordPage(ctx, src.ID, i+1, sp.ETag, githubIDs(sp.Repos), now)
-		if len(sp.Repos) < domain.StarsPerPage || (sp.LastPage > 0 && i+1 >= sp.LastPage) {
-			complete = true
-		}
-	}
-	// A complete estimate is the first listing: no request is repeated.
-	// Otherwise the reconciler carries on from the first page not read.
-	_, _ = db.SetListingState(ctx, src.ID, index.ListingState{Pages: len(pages), Cursor: 2, CycleStartedAt: now, LastCheckedAt: now})
-	if complete {
-		_, _ = db.MarkListingComplete(ctx, src.ID, now)
+	if err := adoptPages(ctx, db, src.ID, s.takePages(profile.Login), now); err != nil {
+		db.Close()
+		return VaultInfo{}, domain.Internal(err)
 	}
 	if err := s.updateSettings(func(st *settings) { st.LastVault, st.LastVaultID = clean, vf.ID }); err != nil {
 		db.Close()
@@ -612,6 +603,7 @@ func (s *Service) start(ctx context.Context, path string, vf vaultFile, db *inde
 		ctx: vctx, cancel: cancel, wake: make(chan struct{}, 1),
 		conc:     newAIMD(s.cfg.Workers, s.cfg.MaxWorkers, s.cfg.AIMDStep, now),
 		listings: map[int64]*ListingState{}, listing: map[int64]bool{}, listAt: map[int64]time.Time{},
+		allotted: map[int64]int{}, sourceProblems: map[int64]*domain.Problem{},
 		suspectNoted: map[int64]time.Time{}, active: map[int64]*job{}, probing: map[int64]bool{}, locked: map[int64]bool{},
 		requested: map[int64]bool{}, diskNeed: map[int64]int64{},
 		lock: lock, mode: mode, holder: holder, modeCheck: now}

@@ -1,6 +1,7 @@
 package vault
 
 import (
+	"errors"
 	"time"
 
 	"starvault/core/domain"
@@ -91,6 +92,7 @@ func (p *listPass) read(page int) (ids []int64, last int, prob *domain.Problem) 
 		etag = rec.ETag
 	}
 	sp, prob := v.s.cfg.GitHub.Stars(v.ctx, p.src.Login, page, etag)
+	v.spent(p.src.ID)
 	if prob != nil {
 		return nil, 0, prob
 	}
@@ -105,6 +107,9 @@ func (p *listPass) read(page int) (ids []int64, last int, prob *domain.Problem) 
 		return rec.GitHubIDs, sp.LastPage, nil
 	}
 	res, rev, err := v.db.UpsertStars(v.ctx, p.src.ID, sp.Repos, p.now)
+	if errors.Is(err, index.ErrSourceStopped) {
+		return nil, 0, domain.NewProblem(codeSourceStopped, domain.ScopeSource, "", err.Error())
+	}
 	if err != nil {
 		return nil, 0, domain.Internal(err)
 	}
@@ -122,15 +127,9 @@ func (p *listPass) read(page int) (ids []int64, last int, prob *domain.Problem) 
 	return ids, sp.LastPage, nil
 }
 
-// budget is how many more API requests a listing may spend now, leaving a
-// few for lookups by id.
-func (v *openVault) budget(now time.Time) int {
-	rl := v.s.cfg.GitHub.RateLimit()
-	if !rl.Known || !now.Before(rl.Reset) {
-		return 1 << 30
-	}
-	return rl.Remaining - domain.ListingReserve
-}
+// codeSourceStopped ends a reading whose profile the user just stopped
+// following. It's never shown.
+const codeSourceStopped = "source.stopped"
 
 // list reads a source's star list once (system design §3.2): page 1 first,
 // then every other page if the hourly budget allows, otherwise as many as
@@ -153,24 +152,30 @@ func (v *openVault) list(src index.Source) time.Time {
 
 	ids, last, prob := p.read(1)
 	if prob != nil {
-		return v.listProblem(prob)
+		return v.listProblem(src.ID, prob)
 	}
 	total := max(src.Pages, 1)
 	if last > 0 {
 		total = last
 	}
 	st := index.ListingState{Pages: total, Cursor: max(src.Cursor, 2), CycleStartedAt: src.CycleStartedAt, LastCheckedAt: now}
+	srcs, err := v.db.Sources(v.ctx)
+	if err != nil {
+		return now.Add(v.s.cfg.Recheck)
+	}
+	allowed := v.allot(srcs, src.ID, total-1, now)
+	defer v.unallot(src.ID)
 	switch {
 	case len(ids) < domain.StarsPerPage:
 		st.Pages, st.Cursor, st.CycleStartedAt = 1, 2, now
 		v.finishListing(st, p, true)
-	case v.budget(now) >= total-1:
+	case allowed >= total-1:
 		// A full pass: every page, until one isn't full.
 		for page := 2; page <= maxPages; page++ {
 			ids, last, prob := p.read(page)
 			if prob != nil {
 				v.finishListing(st, p, false)
-				return v.listProblem(prob)
+				return v.listProblem(src.ID, prob)
 			}
 			if len(ids) < domain.StarsPerPage {
 				total = page
@@ -188,7 +193,7 @@ func (v *openVault) list(src index.Source) time.Time {
 		v.finishListing(st, p, true)
 	default:
 		// Round-robin: as many other pages as the budget allows this hour.
-		for n := v.budget(now); n > 0 && total > 1; n-- {
+		for n := allowed; n > 0 && total > 1; n-- {
 			page := st.Cursor
 			if page < 2 || page > total {
 				page, st.CycleStartedAt = 2, now
@@ -196,7 +201,7 @@ func (v *openVault) list(src index.Source) time.Time {
 			ids, _, prob := p.read(page)
 			if prob != nil {
 				v.finishListing(st, p, false)
-				return v.listProblem(prob)
+				return v.listProblem(src.ID, prob)
 			}
 			st.Cursor = page + 1
 			if len(ids) < domain.StarsPerPage {
@@ -229,7 +234,7 @@ func (v *openVault) firstListing(p *listPass) time.Time {
 		ids, last, prob := p.read(page)
 		if prob != nil {
 			_, _ = v.db.SetListingState(v.ctx, src.ID, index.ListingState{Pages: max(src.Pages, page-1), Cursor: 2, LastCheckedAt: p.now})
-			return v.listProblem(prob)
+			return v.listProblem(src.ID, prob)
 		}
 		v.mu.Lock()
 		ls.PagesDone = page
@@ -238,7 +243,7 @@ func (v *openVault) firstListing(p *listPass) time.Time {
 		}
 		ls.PagesTotal = max(ls.PagesTotal, page)
 		v.mu.Unlock()
-		v.clearProblem(domain.CodeRateLimited, domain.CodeOffline, domain.CodeGitHubFailed, domain.CodeUserNotFound)
+		v.listingWorks(src.ID)
 		if len(ids) < domain.StarsPerPage {
 			break
 		}
@@ -267,7 +272,7 @@ func (v *openVault) finishListing(st index.ListingState, p *listPass, complete b
 	if rev, err := v.db.SetListingState(ctx, src.ID, st); err == nil {
 		v.s.changed(rev)
 	}
-	v.clearProblem(domain.CodeRateLimited, domain.CodeOffline, domain.CodeGitHubFailed, domain.CodeUserNotFound)
+	v.listingWorks(src.ID)
 	if len(p.news) > 0 {
 		v.activity("newStars", 0, src.ID, map[string]any{"count": len(p.news), "repoIds": p.news})
 	}
@@ -303,9 +308,18 @@ func (v *openVault) finishListing(st index.ListingState, p *listPass, complete b
 	}
 }
 
+// listingWorks clears the problems an answered star list disproves.
+func (v *openVault) listingWorks(sourceID int64) {
+	v.clearProblem(domain.CodeRateLimited, domain.CodeOffline, domain.CodeGitHubFailed)
+	v.mu.Lock()
+	delete(v.sourceProblems, sourceID)
+	v.mu.Unlock()
+}
+
 // listProblem records a problem reading a star list and says when to try
-// again. Rate limits and offline are vault-wide; downloads carry on.
-func (v *openVault) listProblem(prob *domain.Problem) time.Time {
+// again. Rate limits and offline are vault-wide, and downloads carry on; a
+// profile GitHub no longer has is that source's own.
+func (v *openVault) listProblem(sourceID int64, prob *domain.Problem) time.Time {
 	now := v.s.cfg.Now()
 	if v.ctx.Err() != nil {
 		return time.Time{}
@@ -323,8 +337,14 @@ func (v *openVault) listProblem(prob *domain.Problem) time.Time {
 	case domain.CodeUserNotFound:
 		p := *prob
 		p.Scope = domain.ScopeSource
-		v.setProblem(&p)
+		v.mu.Lock()
+		v.sourceProblems[sourceID] = &p
+		v.mu.Unlock()
+		rev, _ := v.db.Revision(v.ctx)
+		v.s.changed(rev)
 		return now.Add(v.s.cfg.ListEvery)
+	case codeSourceStopped:
+		return time.Time{}
 	default:
 		v.setProblem(prob)
 		return now.Add(2 * v.s.cfg.Recheck)

@@ -3,6 +3,7 @@ package vault
 import (
 	"context"
 	"errors"
+	"maps"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -16,14 +17,17 @@ import (
 
 // Summary is everything the summary line and sidebar need.
 type Summary struct {
-	Revision  int64            `json:"revision"`
-	Vault     VaultInfo        `json:"vault"`
-	Counts    index.Counts     `json:"counts"`
-	Active    []int64          `json:"active"` // repos downloading now
-	Listings  []ListingState   `json:"listings"`
-	Problem   *domain.Problem  `json:"problem,omitempty"`
-	Disk      DiskState        `json:"disk"`
-	RateLimit github.RateLimit `json:"rateLimit"`
+	Revision int64          `json:"revision"`
+	Vault    VaultInfo      `json:"vault"`
+	Counts   index.Counts   `json:"counts"`
+	Active   []int64        `json:"active"` // repos downloading now
+	Listings []ListingState `json:"listings"`
+	// SourceProblems are problems with one profile, by source id: GitHub no
+	// longer has an account by that name.
+	SourceProblems map[int64]*domain.Problem `json:"sourceProblems"`
+	Problem        *domain.Problem           `json:"problem,omitempty"`
+	Disk           DiskState                 `json:"disk"`
+	RateLimit      github.RateLimit          `json:"rateLimit"`
 	// PausedUntil is set while the user paused updates; the year 9999 means
 	// until resumed.
 	PausedUntil time.Time `json:"pausedUntil,omitzero"`
@@ -80,6 +84,7 @@ func (s *Service) Summary(ctx context.Context) (Summary, *domain.Problem) {
 		sum.Listings = append(sum.Listings, *l)
 	}
 	sum.Problem = v.problem
+	sum.SourceProblems = maps.Clone(v.sourceProblems)
 	now := s.cfg.Now()
 	if now.Before(v.pausedUntil) {
 		sum.PausedUntil = v.pausedUntil

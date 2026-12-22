@@ -12,10 +12,12 @@ const (
 	CodeOffline      = "net.offline"
 	CodeRateLimited  = "github.rateLimited"
 	CodeUserNotFound = "github.userNotFound"
-	CodeGitHubFailed = "github.failed"
-	CodeInvalidLogin = "input.login"
-	CodeInvalidPath  = "input.path"
-	CodeGitFailed    = "git.failed"
+	// CodeAlreadyFollowed means the vault already keeps that profile's stars.
+	CodeAlreadyFollowed = "source.alreadyFollowed"
+	CodeGitHubFailed    = "github.failed"
+	CodeInvalidLogin    = "input.login"
+	CodeInvalidPath     = "input.path"
+	CodeGitFailed       = "git.failed"
 	// CodeGitNotFound means GitHub refused the transfer as it does for repos
 	// it won't show (G8). It triggers the disappearance check.
 	CodeGitNotFound = "git.notFound"

@@ -184,6 +184,29 @@ func (s *VaultService) OpenLastVault(ctx context.Context) (vault.VaultInfo, erro
 	return v, fail(prob)
 }
 
+// ForgetEstimate drops the estimate of a profile the user didn't add.
+func (s *VaultService) ForgetEstimate(login string) { s.svc.ForgetEstimate(login) }
+
+// AddSource follows another profile's stars (Add → GitHub profile…).
+func (s *VaultService) AddSource(ctx context.Context, login string) (index.Source, error) {
+	src, prob := s.svc.AddSource(ctx, login)
+	return src, fail(prob)
+}
+
+// PreviewStop says what stopping a profile would concern.
+func (s *VaultService) PreviewStop(ctx context.Context, sourceID int64) (vault.StopPreview, error) {
+	p, prob := s.svc.PreviewStop(ctx, sourceID)
+	return p, fail(prob)
+}
+
+// RemoveSource stops following a profile, and keeps or removes the repos
+// only it lists. Unless confirmed, removing one that may be the only copy
+// asks first (repo.irreplaceable).
+func (s *VaultService) RemoveSource(ctx context.Context, sourceID int64, keepRepos, confirmed bool) (vault.RemoveResult, error) {
+	res, prob := s.svc.RemoveSource(ctx, sourceID, keepRepos, confirmed)
+	return res, fail(prob)
+}
+
 // RebuildIndex builds the vault's index again from the vault folder (Help →
 // Rebuild Index…, or when the index is damaged).
 func (s *VaultService) RebuildIndex(ctx context.Context) (vault.VaultInfo, error) {

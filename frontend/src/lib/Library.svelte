@@ -17,6 +17,8 @@
   import MenuButton from "./MenuButton.svelte";
   import AddProfile from "./AddProfile.svelte";
   import AddRepos from "./AddRepos.svelte";
+  import TokenSheet from "./TokenSheet.svelte";
+  import { tokenNotice } from "./token";
   import { droppedText, takesDrop } from "./drop";
   import { VS, asProblem, onChange, onProgress } from "./api";
   import { pausedUntil, summaryLine, type Action, type Sample } from "./summary";
@@ -70,7 +72,7 @@
   };
   let asking = $state<Question | null>(null);
   let settingsOpen = $state(false);
-  let adding = $state<"" | "profile" | "repos">("");
+  let adding = $state<"" | "profile" | "repos" | "token">("");
   let addText = $state("");
   let dropping = $state(false);
   const progress = new SvelteMap<number, Progress>();
@@ -373,6 +375,7 @@
   function runAction(a: Action) {
     if (a.resume) act(() => VS.Resume());
     else if (a.settings) settingsOpen = true;
+    else if (a.token) adding = "token";
     else if (a.largest) {
       setFilter("");
       sort = Sort.SortSize;
@@ -395,7 +398,7 @@
   }
 
   // Links dropped anywhere on the window open Add repos, filled in.
-  let mayDrop = $derived(!settingsOpen && !asking && adding !== "profile" && !summary?.mode);
+  let mayDrop = $derived(!settingsOpen && !asking && (adding === "" || adding === "repos") && !summary?.mode);
 
   function ondragover(e: DragEvent) {
     if (!mayDrop || !takesDrop(e.dataTransfer)) return;
@@ -516,6 +519,7 @@
   let counts = $derived(summary?.counts);
   let sources = $derived(summary?.vault.sources ?? vault.sources);
   let profiles = $derived(sources.filter((s) => s.kind === SourceKind.SourceStars));
+  let tokenSays = $derived(summary ? tokenNotice(summary) : null);
   let showBanner = $derived(!!counts && counts.currentOnly > bannerSeen);
 
   function dismissBanner() {
@@ -574,6 +578,21 @@
   </header>
 
   <div>
+    {#if tokenSays && summary}
+      {@const kind = summary.token.notice}
+      <div class="bg-banner flex items-center gap-3 border-b px-4 py-2" role="status">
+        <p class="m-0 flex-1">{tokenSays.text}</p>
+        <Button
+          size="sm"
+          variant="ghost"
+          onclick={() => {
+            VS.DismissTokenNotice(kind);
+            adding = "token";
+          }}>{tokenSays.button}</Button
+        >
+        <Button size="sm" variant="ghost" onclick={() => VS.DismissTokenNotice(kind)}>{kind === "offer" ? "Not now" : "OK"}</Button>
+      </div>
+    {/if}
     {#if showBanner && counts}
       <div class="bg-banner flex items-center gap-3 border-b px-4 py-2">
         <p class="m-0 flex-1">
@@ -764,6 +783,9 @@
     onadded={added}
     onclose={() => (adding = "")}
   />
+{/if}
+{#if adding === "token"}
+  <TokenSheet onclose={() => (adding = "")} />
 {/if}
 {#if dropping && adding !== "repos"}
   <div class="border-link bg-background/80 pointer-events-none fixed inset-2 z-50 grid place-items-center rounded-xl border-2 border-dashed" aria-hidden="true">

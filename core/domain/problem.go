@@ -50,6 +50,8 @@ const (
 	CodeMoveFailed   = "vault.moveFailed"
 	CodeNoVault      = "vault.none"
 	CodeRepoNotFound = "repo.notFound"
+	// CodeInvalidToken means some text isn't a GitHub token that works.
+	CodeInvalidToken = "input.token"
 	// CodeNotARepo means some text doesn't name a GitHub repo.
 	CodeNotARepo   = "input.repo"
 	CodeOpenFailed = "open.failed"

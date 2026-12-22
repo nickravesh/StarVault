@@ -7,6 +7,7 @@ import (
 
 	"starvault/core/diskguard"
 	"starvault/core/gitengine"
+	"starvault/core/platform"
 	"starvault/core/vault"
 )
 
@@ -20,6 +21,8 @@ func overrides() devOverrides { return devOverrides{} }
 func (devOverrides) apply(*vault.Config) {}
 
 func devVaultFolder() string { return "" }
+
+func newSecrets() platform.SecretStore { return platform.NewSecretStore(platform.GitHubToken) }
 
 func newAutostart(app *application.App) autostarter { return app.Autostart }
 

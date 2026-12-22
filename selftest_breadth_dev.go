@@ -9,6 +9,7 @@ import (
 
 	"starvault/core/domain"
 	"starvault/core/index"
+	"starvault/core/vault"
 )
 
 // The "breadth" self-test (roadmap phase 4) runs last, in the same window:
@@ -28,6 +29,7 @@ func (t *selfTest) breadth() bool {
 		{"stop following and keep the repos; Undo follows again", t.breadthStop},
 		{"add two repos by address, with one that doesn't exist said", t.breadthAdd},
 		{"drop a link on the window, and add it", t.breadthDrop},
+		{"add a GitHub token, see whose it is, and remove it", t.breadthToken},
 	})
 	if ok {
 		t.note("breadthDone")
@@ -116,6 +118,47 @@ func (t *selfTest) breadthDrop(ctx context.Context) error {
 		return err
 	}
 	return t.until("it's Safe with full history", func() bool { return len(t.found(ctx, "from:added is:safe")) == 3 })
+}
+
+// breadthToken pastes the token the fake GitHub accepts. A development build
+// keeps it in memory only.
+func (t *selfTest) breadthToken(ctx context.Context) error {
+	if err := t.page(`
+	  press(",");
+	  const settings = await until("Settings", () => document.querySelector('dialog[open][aria-labelledby="settings-h"]'));
+	  (await button("Add a token…", /^Add a token…$/, settings)).click();
+	  const sheet = await until("the token sheet", () => document.querySelector('dialog[open][aria-labelledby="token-h"]'));
+	  type(sheet.querySelector("input"), "ghp_wrongwrongwrongwrongwrong");
+	  (await button("Check and save", /^Check and save$/, sheet)).click();
+	  await until("GitHub's refusal", () => /doesn't accept that token/.test(sheet.innerText));
+	  if (sheet.querySelector("input").type !== "password") throw new Error("the token field shows the token");
+	  type(sheet.querySelector("input"), "github_pat_fake0fake0fake0fake0fake");
+	  (await button("Check and save", /^Check and save$/, sheet)).click();
+	  await until("whose it is", () => /Connected as @maya-dev · checks every hour · expires /.test(sheet.innerText));
+	  (await button("Done", /^Done$/, sheet)).click();
+	  await until("the line in Settings", () => /Connected as @maya-dev/.test(settings.innerText));
+	`); err != nil {
+		return err
+	}
+	if err := t.until("GitHub's bigger limit is used", func() bool {
+		s, prob := t.svc.Summary(ctx)
+		return prob == nil && s.RateLimit.Limit == 5000 && s.Token.Status == vault.TokenOK
+	}); err != nil {
+		return err
+	}
+	if err := t.page(`
+	  const settings = document.querySelector('dialog[open][aria-labelledby="settings-h"]');
+	  (await button("Remove", /^Remove$/, settings)).click();
+	  await until("it's removed", () => /Removed from this computer/.test(settings.innerText));
+	  (await button("Done", /^Done$/, settings)).click();
+	  await until("Settings to close", () => !document.querySelector("dialog[open]"));
+	`); err != nil {
+		return err
+	}
+	if st := t.svc.Token(); st.Status != vault.TokenNone {
+		return fmt.Errorf("a token is still there: %s", st.Status)
+	}
+	return nil
 }
 
 func (t *selfTest) breadthStop(ctx context.Context) error {

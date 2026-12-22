@@ -27,7 +27,7 @@ func (v *openVault) startListings(now time.Time) {
 	v.mu.Lock()
 	offline := now.Before(v.offlineUntil)
 	v.mu.Unlock()
-	if offline {
+	if offline || v.s.tokenPending() {
 		return
 	}
 	srcs, err := v.db.Sources(v.ctx)

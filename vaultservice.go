@@ -59,6 +59,7 @@ func (s *VaultService) ServiceStartup(ctx context.Context, _ application.Service
 		NewDisk:  func(vaultPath string) vault.Disk { return newDisk(vaultPath, ov) },
 		Opener:   s.test.opener(systemOpener{}),
 		Notifier: s.test.notifier(&osNotifier{}),
+		Secrets:  newSecrets(),
 	}
 	ov.apply(&cfg)
 	s.svc = vault.New(cfg)
@@ -66,6 +67,7 @@ func (s *VaultService) ServiceStartup(ctx context.Context, _ application.Service
 	if s.shell != nil {
 		s.shell.watch(s.svc)
 	}
+	s.svc.LoadToken()
 	s.svc.Subscribe(func(e vault.Event) {
 		switch {
 		case e.Change != nil:
@@ -377,6 +379,46 @@ func (s *VaultService) SetSpaceLimit(ctx context.Context, limit int64) error {
 // Cancel stops an allowed download, or getting a repo's full history.
 func (s *VaultService) Cancel(ctx context.Context, id int64) error {
 	return fail(s.svc.Cancel(ctx, id))
+}
+
+// Token returns what's known about the GitHub token. The token itself never
+// goes to the window.
+func (s *VaultService) Token() vault.TokenState { return s.svc.Token() }
+
+// SetToken checks a token with GitHub, keeps it in the system's secret
+// store and uses it (Settings → GitHub, or the offer in the library).
+func (s *VaultService) SetToken(ctx context.Context, token string) (vault.TokenState, error) {
+	st, prob := s.svc.SetToken(ctx, token)
+	return st, fail(prob)
+}
+
+// RemoveToken stops using the token and deletes it from this computer.
+func (s *VaultService) RemoveToken() error { return fail(s.svc.RemoveToken()) }
+
+// DismissTokenNotice records that a notice about the token was seen.
+func (s *VaultService) DismissTokenNotice(notice string) { s.svc.DismissTokenNotice(notice) }
+
+// GitHub's pages for making a token and for revoking one.
+const (
+	newTokenURL    = "https://github.com/settings/personal-access-tokens/new?name=StarVault&description=Read-only+access+to+public+repositories&expires_in=366"
+	fineTokensURL  = "https://github.com/settings/personal-access-tokens"
+	classicTokens  = "https://github.com/settings/tokens"
+	tokenPageNew   = "new"
+	tokenPageFine  = "fine"
+	tokenPageOlder = "classic"
+)
+
+// OpenTokenPage opens one of GitHub's token pages in the browser.
+func (s *VaultService) OpenTokenPage(page string) error {
+	switch page {
+	case tokenPageNew:
+		return s.app.Browser.OpenURL(newTokenURL)
+	case tokenPageFine:
+		return s.app.Browser.OpenURL(fineTokensURL)
+	case tokenPageOlder:
+		return s.app.Browser.OpenURL(classicTokens)
+	}
+	return nil
 }
 
 // Settings returns the Behaviour settings.

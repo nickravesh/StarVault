@@ -84,6 +84,8 @@ const (
 	// TokenOfferStars is the star count above which the optional GitHub token
 	// is offered (ADR-008, G5).
 	TokenOfferStars = 1500
+	// TokenExpiresSoon is how long before its expiry a token is mentioned.
+	TokenExpiresSoon = 7 * 24 * time.Hour
 
 	// OversizeFactor: a download whose files turn out more than this many
 	// times its estimate stops and waits for the user's OK (system design

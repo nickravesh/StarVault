@@ -11,6 +11,7 @@ export type Action = {
   largest?: boolean;
   emptyRemoved?: boolean;
   cancelMove?: boolean;
+  token?: boolean;
 };
 export type Line = { text: string; actions?: Action[] };
 
@@ -106,6 +107,10 @@ export function summaryLine(s: Summary, samples: Sample[], now: number, firstRun
     parts.splice(2, 0, `all safe except ${count(needsOK + cant)}`);
     const filter = needsOK > 0 ? "is:needs-ok" : "is:cant-update";
     return { text: parts.join(" · "), actions: [{ label: "Review", filter }] };
+  }
+  // At GitHub's hourly limit without a token, one would help.
+  if (s.problem?.code === "github.rateLimited" && s.token.status !== "ok") {
+    return { text: parts.join(" · "), actions: [{ label: "Add a GitHub token", token: true }] };
   }
   return { text: parts.join(" · ") };
 }

@@ -27,6 +27,9 @@ type GitHub interface {
 	RepositoryIf(ctx context.Context, id int64, etag string) (github.RepoLookup, *domain.Problem)
 	RepositoryNamed(ctx context.Context, fullName string) (github.RepoLookup, *domain.Problem)
 	RateLimit() github.RateLimit
+	CheckToken(ctx context.Context, token string) (github.TokenInfo, *domain.Problem)
+	SetToken(token string)
+	OnTokenRejected(fn func())
 }
 
 // Git is what the vault needs from the git engine.
@@ -71,7 +74,10 @@ type Config struct {
 	Opener  Opener
 	// Notifier is optional; without one, notifications are only logged.
 	Notifier Notifier
-	Now      func() time.Time
+	// Secrets keeps the GitHub token; in memory unless set, so tests and
+	// development builds never touch the system's store.
+	Secrets platform.SecretStore
+	Now     func() time.Time
 	// Workers is how many operations run at once to begin with, and
 	// MaxWorkers how many at most; AIMDStep is how often one more is added
 	// while nothing is throttled (system design §3.8).
@@ -137,6 +143,11 @@ type Service struct {
 	ests   map[string]*estimate
 	looked map[string]lookedUp // by lower-case full name
 	closed bool
+	// token is what's known about the GitHub token; nil without one.
+	// tokenLoaded is closed once the stored one was read (LoadToken).
+	token       *tokenRecord
+	tokenLoaded chan struct{}
+	tokenSince  time.Time
 
 	events  chan Event
 	notices chan notice
@@ -181,6 +192,9 @@ func New(cfg Config) *Service {
 	def(&cfg.LockStale, domain.LockStaleAfter)
 	if cfg.Machine == "" {
 		cfg.Machine = machineName()
+	}
+	if cfg.Secrets == nil {
+		cfg.Secrets = &platform.MemorySecret{}
 	}
 	if cfg.Trash == nil {
 		cfg.Trash = platform.Trash

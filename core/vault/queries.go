@@ -39,6 +39,10 @@ type Summary struct {
 	// FullPassHours is how long checking every star takes when the hourly
 	// budget is too small to read every page each hour; 0 otherwise.
 	FullPassHours int `json:"fullPassHours"`
+	// Token is the GitHub token's state, and what to say about it, if
+	// anything. Stars is how many starred repos the vault's profiles list.
+	Token TokenState `json:"token"`
+	Stars int        `json:"stars"`
 	// Mode is "" normally. "missing": the vault's drive isn't connected
 	// (Drive names it); "lockedElsewhere": StarVault on Holder uses it.
 	// Either way the library is read-only.
@@ -104,6 +108,12 @@ func (s *Service) Summary(ctx context.Context) (Summary, *domain.Problem) {
 		sum.Drive = vaultDrive(v.path)
 	}
 	sum.FullPassHours = v.fullPassHours(ctx)
+	for _, src := range info.Sources {
+		if src.Kind == domain.SourceStars {
+			sum.Stars += c.BySource[src.ID]
+		}
+	}
+	sum.Token = s.tokenOffer(s.Token(), sum.Stars)
 	if done, total, err := v.db.VerifyProgress(ctx); err == nil && total > 0 {
 		sum.Verifying = &VerifyProgress{Done: done, Total: total}
 	}

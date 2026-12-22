@@ -37,6 +37,13 @@ const dayFmt = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "shor
 const dayYearFmt = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" });
 const fullFmt = new Intl.DateTimeFormat(undefined, { dateStyle: "full", timeStyle: "short" });
 
+const longFmt = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "long", year: "numeric" });
+
+/** longDate writes a day out in full: "10 March 2027". */
+export function longDate(d: Date): string {
+  return longFmt.format(d);
+}
+
 function startOfDay(t: number): number {
   const d = new Date(t);
   d.setHours(0, 0, 0, 0);

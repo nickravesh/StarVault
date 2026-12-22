@@ -1,12 +1,13 @@
 <script lang="ts">
-  // Settings (spec §2, ⌘,): the Vault and Behaviour sections. GitHub and
-  // Advanced arrive with the features they control (phase 4).
+  // Settings (spec §2, ⌘,): Vault, GitHub and Behaviour.
   import { onMount } from "svelte";
   import { Button } from "$lib/components/ui/button";
   import { VS, asProblem } from "./api";
   import { bytes } from "./format";
   import { isMac } from "./platform";
-  import type { Settings, SettingsPatch, VaultInfo } from "$bindings/starvault/core/vault/models";
+  import TokenSheet from "./TokenSheet.svelte";
+  import { tokenLine, tokenWarning } from "./token";
+  import type { Settings, SettingsPatch, TokenState, VaultInfo } from "$bindings/starvault/core/vault/models";
 
   type Props = { onclose: () => void; onreopen: (v: VaultInfo) => void; onrebuild: () => void };
   let { onclose, onreopen, onrebuild }: Props = $props();
@@ -21,6 +22,27 @@
   let limitGB = $state("");
 
   const GB = 1e9;
+
+  // The GitHub token, and whether one was just removed here.
+  let token = $state<TokenState | null>(null);
+  let addingToken = $state(false);
+  let removedToken = $state<"" | "fine" | "classic">("");
+
+  const loadToken = () =>
+    VS.Token()
+      .then((t) => (token = t))
+      .catch((e) => (error = asProblem(e).sentence));
+
+  async function removeToken() {
+    error = "";
+    removedToken = token?.info.fineGrained ? "fine" : "classic";
+    try {
+      await VS.RemoveToken();
+    } catch (e) {
+      error = asProblem(e).sentence;
+    }
+    loadToken();
+  }
 
   async function loadInfo() {
     try {
@@ -101,6 +123,7 @@
   onMount(() => {
     dialog?.showModal();
     loadInfo();
+    loadToken();
     VS.Settings()
       .then((s) => (st = s))
       .catch((e) => (error = asProblem(e).sentence));
@@ -167,6 +190,26 @@
       </div>
     </div>
   {/if}
+  <h3 class="text-muted-foreground m-0 mt-4 mb-2 text-[11px] font-medium tracking-wide uppercase">GitHub</h3>
+  {#if token}
+    {@const has = token.status !== "none"}
+    {@const warning = has ? tokenWarning(token) : ""}
+    <div class="flex flex-col gap-2">
+      <p class="m-0"><span class="text-muted-foreground">Token</span> <span class="block">{tokenLine(token)}</span></p>
+      {#if warning}<p class="m-0">{warning}</p>{/if}
+      {#if token.sessionOnly}<p class="text-muted-foreground m-0">This computer has nowhere safe to keep a token, so it lasts until StarVault quits.</p>{/if}
+      {#if !has && removedToken}
+        <p class="m-0" role="status">
+          Removed from this computer. GitHub still accepts it until you
+          <button type="button" class="text-link hover:underline" onclick={() => VS.OpenTokenPage(removedToken)}>revoke it there</button>.
+        </p>
+      {/if}
+      <div class="flex flex-wrap gap-2">
+        <Button size="sm" variant="outline" onclick={() => (addingToken = true)}>{has ? "Replace…" : "Add a token…"}</Button>
+        {#if has}<Button size="sm" variant="outline" onclick={removeToken}>Remove</Button>{/if}
+      </div>
+    </div>
+  {/if}
   <h3 class="text-muted-foreground m-0 mt-4 mb-2 text-[11px] font-medium tracking-wide uppercase">Behaviour</h3>
   {#if st}
     <div class="flex flex-col gap-2.5">
@@ -195,3 +238,12 @@
     <Button size="sm" onclick={() => dialog?.close()}>Done</Button>
   </div>
 </dialog>
+{#if addingToken}
+  <TokenSheet
+    onclose={() => {
+      addingToken = false;
+      removedToken = "";
+      loadToken();
+    }}
+  />
+{/if}

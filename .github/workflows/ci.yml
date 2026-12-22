@@ -53,7 +53,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          cirun -- sudo apt-get install -y build-essential pkg-config libgtk-4-dev libwebkitgtk-6.0-dev xvfb dbus
+          cirun -- sudo apt-get install -y build-essential pkg-config libgtk-4-dev libwebkitgtk-6.0-dev xvfb dbus gnome-keyring
           # WebKitGTK sandboxes its web process with user namespaces, which
           # Ubuntu 24.04 restricts by default.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
@@ -85,6 +85,18 @@ jobs:
         env:
           STARVAULT_TEST_TRASH: 1
         run: cirun test ./...
+
+      # The real Keychain, Credential Manager and Secret Service. On Linux a
+      # keyring is started and unlocked with an empty password first.
+      - name: Test the system's secret store
+        env:
+          STARVAULT_TEST_SECRETS: 1
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            cirun -- dbus-run-session -- bash -c 'printf "\n" | gnome-keyring-daemon --unlock --components=secrets >/dev/null && go test -count=1 -run TestSystemSecret -v ./core/platform/'
+          else
+            cirun -- go test -count=1 -run TestSystemSecret -v ./core/platform/
+          fi
 
       - name: Test release-only behaviour
         run: cirun test -tags production ./core/gitengine/

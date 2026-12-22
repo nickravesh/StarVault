@@ -105,6 +105,10 @@ type settings struct {
 	// PausedUntil is set while the user paused updates; the far future means
 	// until resumed.
 	PausedUntil time.Time `json:"pausedUntil,omitzero"`
+	// Token is what GitHub said about the token, never the token.
+	Token *tokenRecord `json:"token,omitempty"`
+	// TokenOfferSeen is set once the offer of a token was dismissed.
+	TokenOfferSeen bool `json:"tokenOfferSeen,omitempty"`
 }
 
 func (st settings) notificationsOn() bool { return st.Notifications == nil || *st.Notifications }

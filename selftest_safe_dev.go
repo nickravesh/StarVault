@@ -231,6 +231,11 @@ const safeHelpers = `
       return false;
     });
   };
+  // press is a shortcut: ⌘ and the key on macOS, Ctrl and the key elsewhere.
+  const press = (k, more = {}) => {
+    const mac = /Mac/.test(navigator.platform);
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: k, metaKey: mac, ctrlKey: !mac, bubbles: true, cancelable: true, ...more }));
+  };
   const key = (k) => {
     const mac = /Mac/.test(navigator.platform);
     list().focus();

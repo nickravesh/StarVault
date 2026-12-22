@@ -5,6 +5,7 @@ package main
 import (
 	"embed"
 	"log"
+	"log/slog"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
@@ -19,6 +20,9 @@ func main() {
 		Name:        "StarVault",
 		Description: "Keeps a safe local copy of the GitHub repos you star",
 		Services:    []application.Service{application.NewService(vs)},
+		// Wails writes the arguments of every call from the window at the
+		// debug level. One of them is the GitHub token, so never go there.
+		LogLevel: slog.LevelInfo,
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(assets),
 		},

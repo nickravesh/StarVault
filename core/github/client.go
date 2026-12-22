@@ -44,6 +44,8 @@ type Client struct {
 	mu       sync.Mutex
 	limit    RateLimit
 	profiles map[string]cachedProfile
+	token    string // optional; see token.go
+	rejected func()
 }
 
 type cachedProfile struct {
@@ -67,13 +69,16 @@ func New(o Options) *Client {
 	if o.UserAgent == "" {
 		o.UserAgent = "StarVault"
 	}
-	if o.HTTP == nil {
-		o.HTTP = &http.Client{Timeout: 30 * time.Second}
+	hc := http.Client{Timeout: 30 * time.Second}
+	if o.HTTP != nil {
+		hc = *o.HTTP
 	}
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	return &Client{base: strings.TrimRight(o.BaseURL, "/"), ua: o.UserAgent, http: o.HTTP, now: o.Now, profiles: map[string]cachedProfile{}}
+	c := &Client{base: strings.TrimRight(o.BaseURL, "/"), ua: o.UserAgent, http: &hc, now: o.Now, profiles: map[string]cachedProfile{}}
+	hc.CheckRedirect = c.redirect
+	return c
 }
 
 // RateLimit returns the last budget GitHub reported.
@@ -322,16 +327,11 @@ func (c *Client) lookup(ctx context.Context, path, etag string) (RepoLookup, *do
 	}
 }
 
-// do performs one GET, honouring and recording the rate limit, and returns
-// the response whatever its status. Problems are only the governor's and
-// the network's.
-func (c *Client) do(ctx context.Context, path, accept, etag string) (*http.Response, *domain.Problem) {
-	if p := c.governor(); p != nil {
-		return nil, p
-	}
+// request builds a GET to the API.
+func (c *Client) request(ctx context.Context, path, accept, etag string) (*http.Request, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+path, nil)
 	if err != nil {
-		return nil, domain.Internal(err)
+		return nil, err
 	}
 	if accept == "" {
 		accept = "application/vnd.github+json"
@@ -342,6 +342,22 @@ func (c *Client) do(ctx context.Context, path, accept, etag string) (*http.Respo
 	if etag != "" {
 		req.Header.Set("If-None-Match", etag)
 	}
+	return req, nil
+}
+
+// do performs one GET, honouring and recording the rate limit, and returns
+// the response whatever its status. Problems are only the governor's and
+// the network's. If GitHub refuses the token, the request is sent again
+// without one.
+func (c *Client) do(ctx context.Context, path, accept, etag string) (*http.Response, *domain.Problem) {
+	if p := c.governor(); p != nil {
+		return nil, p
+	}
+	req, err := c.request(ctx, path, accept, etag)
+	if err != nil {
+		return nil, domain.Internal(err)
+	}
+	token := c.authorize(req)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -349,7 +365,12 @@ func (c *Client) do(ctx context.Context, path, accept, etag string) (*http.Respo
 		}
 		return nil, offline(err)
 	}
-	c.recordLimit(resp.Header)
+	if token != "" && resp.StatusCode == http.StatusUnauthorized {
+		resp.Body.Close()
+		c.reject(token)
+		return c.do(ctx, path, accept, etag)
+	}
+	c.recordLimit(resp.Header, token)
 	return resp, nil
 }
 
@@ -392,16 +413,28 @@ func (c *Client) governor() *domain.Problem {
 	return nil
 }
 
-func (c *Client) recordLimit(h http.Header) {
+// recordLimit remembers the budget, unless the token it's for was changed
+// while the request ran.
+func (c *Client) recordLimit(h http.Header, token string) {
+	l, ok := parseLimit(h)
+	if !ok {
+		return
+	}
+	c.mu.Lock()
+	if c.token == token {
+		c.limit = l
+	}
+	c.mu.Unlock()
+}
+
+func parseLimit(h http.Header) (RateLimit, bool) {
 	lim, err1 := strconv.Atoi(h.Get("X-RateLimit-Limit"))
 	rem, err2 := strconv.Atoi(h.Get("X-RateLimit-Remaining"))
 	reset, err3 := strconv.ParseInt(h.Get("X-RateLimit-Reset"), 10, 64)
 	if err1 != nil || err2 != nil || err3 != nil {
-		return
+		return RateLimit{}, false
 	}
-	c.mu.Lock()
-	c.limit = RateLimit{Limit: lim, Remaining: rem, Reset: time.Unix(reset, 0), Known: true}
-	c.mu.Unlock()
+	return RateLimit{Limit: lim, Remaining: rem, Reset: time.Unix(reset, 0), Known: true}, true
 }
 
 // limitProblem recognises GitHub's primary and secondary rate limits.

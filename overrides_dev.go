@@ -15,6 +15,7 @@ import (
 	"starvault/core/diskguard"
 	"starvault/core/domain"
 	"starvault/core/gitengine"
+	"starvault/core/platform"
 	"starvault/core/vault"
 )
 
@@ -91,6 +92,10 @@ func (o devOverrides) apply(c *vault.Config) {
 	c.RepackEvery = scale(domain.RepackEvery)
 	c.Recheck = max(scale(30*time.Second), 200*time.Millisecond)
 }
+
+// newSecrets keeps the GitHub token in memory, so a development build never
+// touches the real Keychain, which would ask about every new binary.
+func newSecrets() platform.SecretStore { return &platform.MemorySecret{} }
 
 // newAutostart doesn't register development builds to start at login
 // unless STARVAULT_AUTOSTART=1, so a test run never adds a login item for

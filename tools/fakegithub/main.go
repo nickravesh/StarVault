@@ -43,6 +43,9 @@ var words = []string{"bubbletea", "cobra", "fastjson", "dotfiles", "engine", "li
 	"ripple", "lantern", "harbor", "compass", "meadow", "ember", "cinder", "summit", "beacon", "willow"}
 var langs = []string{"Go", "Rust", "TypeScript", "Python", "C", "Zig", ""}
 
+// fakeToken is a token the fake GitHub accepts. It opens nothing.
+const fakeToken = "github_pat_fake0fake0fake0fake0fake"
+
 func main() {
 	root := flag.String("root", "", "folder for the fixture repos (created; required)")
 	n := flag.Int("n", 60, "number of starred repos")
@@ -121,6 +124,7 @@ func main() {
 		gh.AddRepo(&testsupport.FakeRepo{ID: int64(6000 + i), FullName: name, SizeKB: int64(40 + i), DefaultBranch: "main",
 			Description: "A repo nobody starred", Language: "Go", PushedAt: now.Add(-time.Duration(i) * time.Hour)})
 	}
+	gh.AddToken(fakeToken, testsupport.FakeToken{Login: *login, Expires: now.Add(80 * 24 * time.Hour)})
 	world := testsupport.NewWorld(gh, fx, *login)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -131,6 +135,7 @@ func main() {
 
 	fmt.Printf("STARVAULT_GITHUB_API=%s\nSTARVAULT_GIT_BASE=%s\n", gh.URL(), fx.BaseURL())
 	fmt.Printf("STARVAULT_FAKE_CONTROL=http://%s\n", ln.Addr())
+	fmt.Printf("A token it accepts: %s\n", fakeToken)
 	fmt.Printf("Fake users: %s (%d stars) and sam-ops (%d).\nRepos nobody starred: loose/lantern, loose/harbor, loose/quarry. Ctrl-C to stop.\n", *login, *n, len(sam.Starred))
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)

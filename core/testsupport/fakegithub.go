@@ -78,7 +78,50 @@ type FakeGitHub struct {
 	// truncated or suspect listings.
 	ListingFilter func(login string, stars []FakeStar) []FakeStar
 
+	// tokens are the tokens it accepts. Each has its own hourly budget.
+	tokens map[string]*FakeToken
+
 	server *httptest.Server
+}
+
+// FakeToken is a token the fake GitHub accepts.
+type FakeToken struct {
+	Login   string
+	Limit   int       // requests an hour; 0 means 5,000
+	Expires time.Time // sent as the expiry header; after it, 401
+	// Scopes is the X-OAuth-Scopes header, for a classic token; nil sends none.
+	Scopes *string
+	Used   int
+}
+
+// AddToken makes the fake GitHub accept a token.
+func (f *FakeGitHub) AddToken(token string, t FakeToken) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if t.Limit == 0 {
+		t.Limit = 5000
+	}
+	if f.tokens == nil {
+		f.tokens = map[string]*FakeToken{}
+	}
+	f.tokens[token] = &t
+}
+
+// RevokeToken makes a token stop working.
+func (f *FakeGitHub) RevokeToken(token string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.tokens, token)
+}
+
+// TokenUsed returns how many requests a token made.
+func (f *FakeGitHub) TokenUsed(token string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if t := f.tokens[token]; t != nil {
+		return t.Used
+	}
+	return 0
 }
 
 // NewFakeGitHub starts a fake GitHub. Close it with Close.
@@ -223,7 +266,24 @@ func (f *FakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"message":"You have exceeded a secondary rate limit."}`, http.StatusForbidden)
 		return
 	}
-	if f.Limit > 0 {
+	var token *FakeToken
+	if auth := r.Header.Get("Authorization"); auth != "" {
+		token = f.tokens[strings.TrimPrefix(auth, "Bearer ")]
+		if token == nil || (!token.Expires.IsZero() && time.Now().After(token.Expires)) {
+			http.Error(w, `{"message":"Bad credentials"}`, http.StatusUnauthorized)
+			return
+		}
+		token.Used++
+		w.Header().Set("X-RateLimit-Limit", strconv.Itoa(token.Limit))
+		w.Header().Set("X-RateLimit-Remaining", strconv.Itoa(max(token.Limit-token.Used, 0)))
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
+		if !token.Expires.IsZero() {
+			w.Header().Set("github-authentication-token-expiration", token.Expires.UTC().Format("2006-01-02 15:04:05 MST"))
+		}
+		if token.Scopes != nil {
+			w.Header().Set("X-OAuth-Scopes", *token.Scopes)
+		}
+	} else if f.Limit > 0 {
 		if time.Now().After(f.Reset) {
 			f.used, f.Reset = 0, time.Now().Add(time.Hour)
 		}
@@ -242,6 +302,14 @@ func (f *FakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	if len(parts) == 1 && parts[0] == "user" {
+		if token == nil {
+			http.Error(w, `{"message":"Requires authentication"}`, http.StatusUnauthorized)
+			return
+		}
+		writeJSON(w, r, map[string]any{"login": token.Login, "id": 1})
+		return
+	}
 	if len(parts) == 2 && parts[0] == "repositories" {
 		f.serveRepository(w, r, parts[1])
 		return

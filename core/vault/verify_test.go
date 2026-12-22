@@ -119,7 +119,7 @@ func TestVerifyVaultRepairs(t *testing.T) {
 		t.Errorf("progress: %+v", v)
 	}
 	waitFor(t, "verified", 30*time.Second, func() bool { return hasActivity(t, s, "verified") })
-	if !hasActivity(t, s, "repaired") || hasActivity(t, s, "damaged") {
+	if !noted(t, s, "repaired") || hasActivity(t, s, "damaged") {
 		t.Error("the damaged copy is repaired, and noted as that")
 	}
 	if summaryOf(t, s).Verifying != nil {
@@ -161,7 +161,7 @@ func TestDamageGitHubCannotRepair(t *testing.T) {
 	}
 	waitFor(t, "verified", 30*time.Second, func() bool { return hasActivity(t, s, "verified") })
 	after := repoNamed(t, s, "owner0/repo0")
-	if after.Damaged == 0 || after.Status != domain.StatusCantUpdate || !hasActivity(t, s, "damaged") {
+	if after.Damaged == 0 || after.Status != domain.StatusCantUpdate || !noted(t, s, "damaged") {
 		t.Fatalf("unrepairable damage: %d damaged, %s", after.Damaged, after.Status)
 	}
 	if gitAt(t, after.Path, "for-each-ref", "--format=%(objectname)", "refs/starvault/preserved/") != old {

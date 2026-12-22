@@ -107,6 +107,17 @@ func hasActivity(t *testing.T, s *Service, kind string) bool {
 	return slices.Contains(activityKinds(t, s), kind)
 }
 
+// noted reports whether Activity says so, given a moment: a line is written
+// just after the change it's about.
+func noted(t *testing.T, s *Service, kind string) bool {
+	for end := time.Now().Add(5 * time.Second); !hasActivity(t, s, kind); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			return false
+		}
+	}
+	return true
+}
+
 func gitAt(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput()
@@ -126,7 +137,7 @@ func TestNewStarsAndPushesArriveWithinTheHour(t *testing.T) {
 	}
 	w.gh.Star("maya-dev", &testsupport.FakeRepo{ID: 500, FullName: "new/star", SizeKB: 5, DefaultBranch: "main", PushedAt: time.Now()}, time.Now())
 	waitFor(t, "the new star kept", 20*time.Second, func() bool { return counts(t, s).ByStatus[domain.StatusSafe] == 6 })
-	if !hasActivity(t, s, "newStars") {
+	if !noted(t, s, "newStars") {
 		t.Errorf("Activity should say new repos arrived: %v", activityKinds(t, s))
 	}
 
@@ -194,7 +205,7 @@ func TestUnstarredReposAreKept(t *testing.T) {
 	if rv.Status != domain.StatusSafe || rv.Path != before {
 		t.Errorf("an unstarred repo stays kept and Safe: %s %s", rv.Status, rv.Path)
 	}
-	if !hasActivity(t, s, "unstarred") {
+	if !noted(t, s, "unstarred") {
 		t.Error("Activity should say it's no longer starred")
 	}
 	if c := counts(t, s); c.ByStatus[domain.StatusGone] != 0 {
@@ -239,7 +250,7 @@ func TestGoneFromGitHubIsConfirmedPreservedAndAnnounced(t *testing.T) {
 	if strings.Contains(n[0], "owner2/repo2") || !strings.Contains(n[1], "owner2/repo2") {
 		t.Errorf("the repo name goes in the body only: %q", n)
 	}
-	if !hasActivity(t, s, "gone") {
+	if !noted(t, s, "gone") {
 		t.Error("Activity should record it")
 	}
 	// Frozen: no update runs for it, even when asked.
@@ -335,7 +346,7 @@ func TestRenamedRepoIsFollowed(t *testing.T) {
 	if rv.PreviousName != "owner0/repo0" || rv.Path != folder {
 		t.Errorf("the folder keeps its name until moved: %q %q", rv.PreviousName, rv.Path)
 	}
-	if !hasActivity(t, s, "renamed") {
+	if !noted(t, s, "renamed") {
 		t.Error("Activity should say it was renamed")
 	}
 }
@@ -400,7 +411,7 @@ func TestPausedWhileQuitIsNoted(t *testing.T) {
 	if _, prob := s2.OpenLastVault(ctx); prob != nil {
 		t.Fatal(prob)
 	}
-	if !hasActivity(t, s2, "pausedWhileQuit") {
+	if !noted(t, s2, "pausedWhileQuit") {
 		t.Errorf("Activity should say updates paused while quit: %v", activityKinds(t, s2))
 	}
 }

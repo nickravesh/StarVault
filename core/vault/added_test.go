@@ -84,7 +84,7 @@ func TestAddRepos(t *testing.T) {
 		t.Errorf("added by you: %v", got)
 	}
 	r := repoNamed(t, s, "acme/new")
-	if fmt.Sprint(r.Sources) != "[added]" || r.Unstarred || !r.StarredAt.IsZero() || !hasActivity(t, s, "added") {
+	if fmt.Sprint(r.Sources) != "[added]" || r.Unstarred || !r.StarredAt.IsZero() || !noted(t, s, "added") {
 		t.Errorf("an added repo: %v unstarred %v starred %v", r.Sources, r.Unstarred, r.StarredAt)
 	}
 
@@ -162,7 +162,7 @@ func TestAddedRepoIsLookedUp(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, "the new name", 20*time.Second, func() bool { return len(found(t, s, "owner:acme newer")) == 1 })
-	if !hasActivity(t, s, "renamed") {
+	if !noted(t, s, "renamed") {
 		t.Error("a rename is in Activity")
 	}
 	w.gh.Delete(700)

@@ -182,7 +182,7 @@ func TestCancelMove(t *testing.T) {
 		if prob := s.UpdateNow(ctx, nil); prob != nil {
 			t.Errorf("after cancelling: %+v", prob)
 		}
-		if !hasActivity(t, s, "moveCancelled") {
+		if !noted(t, s, "moveCancelled") {
 			t.Error("cancelling is noted")
 		}
 	}
@@ -294,7 +294,7 @@ func TestMoveNeverDeletesWhatChanged(t *testing.T) {
 				info, prob := s.VaultInfo(ctx)
 				return prob == nil && info.Path == dest && hasActivity(t, s, "vaultMoved")
 			})
-			if !hasActivity(t, s, "moveLeftovers") {
+			if !noted(t, s, "moveLeftovers") {
 				t.Error("what's left in the old folder isn't noted")
 			}
 			if b, err := os.ReadFile(filepath.Join(from, filepath.FromSlash(tc.file))); err != nil || string(b) != "after the commit" {

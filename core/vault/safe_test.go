@@ -146,7 +146,7 @@ func TestAllowAndCancel(t *testing.T) {
 	if prob := s.Cancel(ctx, rv.ID); prob == nil {
 		t.Error("a kept repo has nothing to cancel")
 	}
-	if !hasActivity(t, s, "allowed") {
+	if !noted(t, s, "allowed") {
 		t.Error("Allow isn't in Activity")
 	}
 }
@@ -176,7 +176,7 @@ func TestOversizedWaitsForOK(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(w.vaultDir, "bomb")); !os.IsNotExist(err) {
 		t.Errorf("an oversized repo leaves nothing behind: %v", err)
 	}
-	if !hasActivity(t, s, "oversized") {
+	if !noted(t, s, "oversized") {
 		t.Error("the hold isn't in Activity")
 	}
 	if prob := s.Allow(ctx, []int64{rv.ID}, domain.HistoryFull); prob != nil {
@@ -264,7 +264,7 @@ func TestGetFullHistory(t *testing.T) {
 	if sc, err := gitengine.ReadSidecar(rv.Path); err != nil || sc.History != domain.HistoryFull {
 		t.Errorf("sidecar %+v %v", sc, err)
 	}
-	if !hasActivity(t, s, "fullHistory") {
+	if !noted(t, s, "fullHistory") {
 		t.Error("the upgrade isn't in Activity")
 	}
 }

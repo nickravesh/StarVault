@@ -56,7 +56,7 @@ func TestRemoveAndRestore(t *testing.T) {
 	if r, ok := removedNames(t, s)["owner1/repo1"]; !ok || r.Reason != index.RemovedByUser || r.Irreplaceable != "" {
 		t.Errorf("Removed lists it: %+v", r)
 	}
-	if !hasActivity(t, s, "removed") {
+	if !noted(t, s, "removed") {
 		t.Error("Activity says it was removed")
 	}
 
@@ -129,7 +129,7 @@ func TestRemoveAsksForIrreplaceable(t *testing.T) {
 	if exists(filepath.Join(w.vaultDir, ".starvault", "removed", "102")) || len(removedNames(t, s)) != 0 {
 		t.Error("Delete permanently deletes it")
 	}
-	if !hasActivity(t, s, "deleted") {
+	if !noted(t, s, "deleted") {
 		t.Error("Activity says it was deleted")
 	}
 	// The name is free again, and the tombstone keeps it out of the vault.
@@ -201,7 +201,7 @@ func TestRemovedGoToTrash(t *testing.T) {
 	if !exists(filepath.Join(bin, "repo0", ".git")) || exists(filepath.Join(w.vaultDir, ".starvault", "removed", "100")) {
 		t.Error("the folder went to the Trash, named as it was")
 	}
-	if !hasActivity(t, s, "trashed") {
+	if !noted(t, s, "trashed") {
 		t.Error("Activity says it went to the Trash")
 	}
 }
@@ -232,7 +232,7 @@ func TestFoldersChangedByHand(t *testing.T) {
 		r, ok := removedNames(t, s)["owner1/repo1"]
 		return ok && r.Reason == index.RemovedMissing && !r.Kept
 	})
-	if !hasActivity(t, s, "folderFound") || !hasActivity(t, s, "folderMissing") {
+	if !noted(t, s, "folderFound") || !noted(t, s, "folderMissing") {
 		t.Errorf("Activity: %v", activityKinds(t, s))
 	}
 	if prob := s.Restore(ctx, []int64{deleted.ID}); prob != nil {

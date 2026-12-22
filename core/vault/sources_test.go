@@ -99,10 +99,12 @@ func TestAddSource(t *testing.T) {
 	}
 	before := pages()
 	src := follow(t, s, "sam-ops")
-	waitFor(t, "sam's repos", 30*time.Second, func() bool { return counts(t, s).ByStatus[domain.StatusSafe] == 6 })
-	if n := pages() - before; n > 1 {
-		t.Errorf("the estimate's page is reused; it was asked for %d more times at once", n)
+	// Looked at now, not once they're downloaded: the "hourly" check comes
+	// round every 300 ms here.
+	if n, have := pages()-before, counts(t, s).BySource[src.ID]; n > 1 || have != 4 {
+		t.Errorf("the estimate's page is reused: %d of 4 repos at once, and it was asked for %d more times", have, n)
 	}
+	waitFor(t, "sam's repos", 30*time.Second, func() bool { return counts(t, s).ByStatus[domain.StatusSafe] == 6 })
 	c := counts(t, s)
 	if c.Total != 6 || c.BySource[src.ID] != 4 || c.Removed != 1 {
 		t.Errorf("counts: %+v", c)
@@ -110,7 +112,7 @@ func TestAddSource(t *testing.T) {
 	if got := found(t, s, "from:@sam-ops"); !slices.Equal(got, []string{"owner0/repo0", "samsown/tool0", "samsown/tool1", "samsown/tool2"}) {
 		t.Errorf("from sam: %v", got)
 	}
-	if !hasActivity(t, s, "sourceAdded") {
+	if !noted(t, s, "sourceAdded") {
 		t.Error("following a profile is in Activity")
 	}
 	if _, prob := s.AddSource(ctx, "SAM-ops"); prob == nil || prob.Code != domain.CodeAlreadyFollowed {

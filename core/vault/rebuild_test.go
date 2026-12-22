@@ -132,7 +132,7 @@ func TestRebuildLosesNothing(t *testing.T) {
 	if got := libraryOf(t, s2); !sameLibrary(got, want) {
 		t.Errorf("from the snapshot:\n got %+v\nwant %+v", got, want)
 	}
-	if !hasActivity(t, s2, "vaultOpened") {
+	if !noted(t, s2, "vaultOpened") {
 		t.Error("opening another computer's vault is noted")
 	}
 	s2.Close()
@@ -189,7 +189,7 @@ func TestRebuildDamagedIndex(t *testing.T) {
 	if len(old) == 0 {
 		t.Error("the damaged index is kept aside")
 	}
-	if !hasActivity(t, s2, "indexRebuilt") {
+	if !noted(t, s2, "indexRebuilt") {
 		t.Error("the rebuild is noted")
 	}
 

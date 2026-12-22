@@ -271,6 +271,9 @@ func TestStaysInside(t *testing.T) {
 	}
 }
 
+// slower is how much longer things may take under the race detector.
+var slower time.Duration = 1
+
 // READMEs made to be slow or huge are still shown quickly.
 func TestHostileSizes(t *testing.T) {
 	n := maxSource
@@ -298,7 +301,7 @@ func TestHostileSizes(t *testing.T) {
 		start := time.Now()
 		d = render(t, repoWith(t, map[string]string{"README.md": text + "tail that's cut off"}), false)
 		took = time.Since(start)
-		if took > 3*renderTime {
+		if took > 3*renderTime*slower {
 			t.Errorf("%s took %s", name, took)
 		}
 		t.Logf("%-10s %6d ms, %d KB", name, took.Milliseconds(), len(d.Body)>>10)

@@ -1,6 +1,10 @@
 package platform
 
-import "os/exec"
+import (
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+)
 
 // terminals on Windows. Windows 10 doesn't come with Windows Terminal, so
 // the shells it does come with are here too.
@@ -16,13 +20,31 @@ func terminals() []app {
 }
 
 // startConsole runs a console program in a window of its own, in dir.
-// StarVault has no console to lend it, and Go gives a program it starts
-// empty input, which a shell would take as the end of the session; conhost
-// opens a console for it instead.
+// StarVault has no console to lend it, so Windows opens one. os/exec can't be
+// used: it always hands a program its own input and output, and a shell with
+// empty input ends at once. Without them it uses its console's.
 func startConsole(name, dir string, args ...string) error {
-	conhost, err := exec.LookPath("conhost.exe")
+	app, err := windows.UTF16PtrFromString(name)
 	if err != nil {
 		return err
 	}
-	return startIn(dir, conhost, append([]string{name}, args...)...)
+	line, err := windows.UTF16PtrFromString(windows.ComposeCommandLine(append([]string{name}, args...)))
+	if err != nil {
+		return err
+	}
+	var in *uint16
+	if dir != "" {
+		if in, err = windows.UTF16PtrFromString(dir); err != nil {
+			return err
+		}
+	}
+	si := windows.StartupInfo{Cb: uint32(unsafe.Sizeof(windows.StartupInfo{}))}
+	var pi windows.ProcessInformation
+	const flags = windows.CREATE_NEW_CONSOLE | windows.CREATE_UNICODE_ENVIRONMENT
+	if err := windows.CreateProcess(app, line, nil, nil, false, flags, nil, in, &si, &pi); err != nil {
+		return err
+	}
+	windows.CloseHandle(pi.Thread)
+	windows.CloseHandle(pi.Process)
+	return nil
 }

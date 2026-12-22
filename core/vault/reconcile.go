@@ -130,7 +130,9 @@ func (v *openVault) pass() {
 		v.snapshot(false)
 		_ = v.db.SpreadUpkeep(v.ctx, v.s.cfg.VerifyEvery, v.s.cfg.RepackEvery, now)
 		v.verifiedAll() // the last ones may have been removed instead
+		v.readmeMayDiffer()
 	}
+	v.startWords()
 	if v.paused(now) {
 		return
 	}

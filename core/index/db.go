@@ -29,7 +29,9 @@ var migrations embed.FS
 // DB is an open index.
 type DB struct {
 	w *sql.DB // the single writer
-	r *sql.DB // readers
+	r *sql.DB // readers, with the README words attached
+
+	readmes *sql.DB // the README words' writer (readmes.go)
 
 	lists listCache // recent orders of the library
 }
@@ -61,23 +63,19 @@ func Open(path string) (*DB, error) {
 		}
 		return nil, err
 	}
-	r, err := sql.Open("sqlite", dsn+"&_pragma=query_only(1)")
+	words, err := openReadmes(context.Background(), w, path)
 	if err != nil {
 		w.Close()
 		return nil, err
 	}
+	r := sql.OpenDB(reader{dsn: dsn + "&_pragma=query_only(1)", readmes: readmePath(path)})
 	r.SetMaxOpenConns(4)
-	return &DB{w: w, r: r}, nil
+	return &DB{w: w, r: r, readmes: words}, nil
 }
 
 // Close closes the index.
 func (db *DB) Close() error {
-	err1 := db.r.Close()
-	err2 := db.w.Close()
-	if err1 != nil {
-		return err1
-	}
-	return err2
+	return errors.Join(db.r.Close(), db.readmes.Close(), db.w.Close())
 }
 
 // ErrNewerFormat means the index was written by a newer StarVault.

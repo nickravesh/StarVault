@@ -58,6 +58,9 @@ func (s *Service) openIndex(vaultPath, id string) (db *index.DB, fresh bool, pro
 	idx := s.indexFor(id)
 	if _, err := os.Stat(idx); errors.Is(err, fs.ErrNotExist) {
 		fresh = true
+		if err := index.ForgetReadmes(idx); err != nil {
+			return nil, true, domain.Internal(err)
+		}
 		snap := filepath.Join(vaultPath, ".starvault", snapshotName)
 		if _, err := os.Stat(snap); err == nil {
 			if err := copyFile(snap, idx); err == nil {

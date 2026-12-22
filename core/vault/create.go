@@ -167,6 +167,9 @@ type openVault struct {
 	lastSlow     time.Time
 	diskNotedAt  time.Time
 	upkeepAfter  time.Time // see restUpkeep
+	// wordsDue says READMEs may have changed, readingWords that they're being
+	// read for Find.
+	wordsDue, readingWords bool
 	// id is the vault's id, which never changes; file is guarded by mu.
 	id string
 	// lock is this computer's hold on the vault; nil in a read-only mode.

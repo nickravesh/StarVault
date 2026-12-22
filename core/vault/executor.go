@@ -119,6 +119,7 @@ func (v *openVault) place(ctx context.Context, w index.Work, staging string, cr 
 	if err != nil {
 		return nil // the folder is in place; adoption records it next time
 	}
+	v.readmeMayDiffer()
 	v.clearProblem(domain.CodeOffline)
 	v.s.changed(rev, w.RepoID)
 	return nil
@@ -172,6 +173,7 @@ func (v *openVault) adopt(w index.Work) bool {
 		if err != nil {
 			return false
 		}
+		v.readmeMayDiffer()
 		v.activity("adopted", w.RepoID, 0, map[string]any{"folder": folder})
 		v.s.changed(rev, w.RepoID)
 		return true
@@ -245,6 +247,7 @@ func (v *openVault) updateWith(ctx context.Context, w index.Work, run func(conte
 	if err != nil {
 		return false
 	}
+	v.readmeMayDiffer()
 	v.clearProblem(domain.CodeOffline)
 	v.s.changed(rev, w.RepoID)
 	if rewrites > 0 {

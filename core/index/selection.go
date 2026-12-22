@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -72,24 +74,93 @@ func (c *listCache) put(l orderedList) {
 
 // orderedIDs returns every repo a query finds, in the list's order, as tx
 // sees the index. The result is shared: don't change it.
+//
+// Sorting costs more than finding, so the whole library is sorted once per
+// revision, and each query keeps what it finds of that order. Each word is
+// looked up on its own and compared here, which is several times faster than
+// one statement with a subquery for each.
 func (db *DB) orderedIDs(ctx context.Context, tx *sql.Tx, text string, sort Sort, now time.Time) (orderedList, error) {
 	k := listKey{query: strings.TrimSpace(text), sort: sort}
 	if err := tx.QueryRowContext(ctx, `SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'revision'`).Scan(&k.revision); err != nil {
 		return orderedList{}, err
 	}
+	all := listKey{sort: sort, revision: k.revision}
+	if k.query == "" {
+		k = all
+	}
 	if l, ok := db.lists.get(k, now); ok {
 		return l, nil
 	}
+	whole, ok := db.lists.get(all, now)
+	if !ok {
+		ids, err := sortedIDs(ctx, tx, sort, now)
+		if err != nil {
+			return orderedList{}, err
+		}
+		// The window reads a list of notes, never null.
+		whole = orderedList{key: all, at: now, ids: ids, notes: []string{}}
+		db.lists.put(whole)
+	}
+	if k == all {
+		return whole, nil
+	}
+
 	q, notes := query.Parse(k.query)
-	if notes == nil {
-		notes = []string{} // the window reads a list, never null
+	l := orderedList{key: k, at: now, ids: append([]int64{}, whole.ids...), notes: append([]string{}, notes...)}
+	keep := func(found []int64, neg bool) {
+		in := make(map[int64]struct{}, len(found))
+		for _, id := range found {
+			in[id] = struct{}{}
+		}
+		l.ids = slices.DeleteFunc(l.ids, func(id int64) bool {
+			_, ok := in[id]
+			return ok == neg
+		})
 	}
-	a := &args{}
-	status := strings.Replace(statusSQL, "?", a.add(cantUpdateCutoff(now)), 1)
-	where, err := compileFilter(q, a, status)
+	var tokens query.Query
+	for _, t := range q.Terms {
+		if t.Key != "" {
+			tokens.Terms = append(tokens.Terms, t)
+			continue
+		}
+		found, err := db.wordIDs(ctx, tx, t.Value)
+		if err != nil {
+			return orderedList{}, err
+		}
+		keep(found, t.Neg)
+	}
+	if len(tokens.Terms) > 0 {
+		a := &args{}
+		where, err := compileFilter(tokens, a, strings.Replace(statusSQL, "?", a.add(cantUpdateCutoff(now)), 1))
+		if err != nil {
+			return orderedList{}, err
+		}
+		found, err := selectIDs(ctx, tx, `SELECT r.id FROM repos r WHERE `+where, a.list)
+		if err != nil {
+			return orderedList{}, err
+		}
+		keep(found, false)
+	}
+	db.lists.put(l)
+	return l, nil
+}
+
+// wordIDs returns the repos a plain word finds: in their name, description,
+// topics or language, or in their README.
+func (db *DB) wordIDs(ctx context.Context, tx *sql.Tx, word string) ([]int64, error) {
+	fts := `"` + strings.ReplaceAll(word, `"`, `""`) + `"*`
+	ids, err := selectIDs(ctx, tx, `SELECT rowid AS id FROM repos_fts WHERE repos_fts MATCH ?
+		UNION ALL SELECT id FROM repos WHERE full_name LIKE ? ESCAPE '\'`, []any{fts, "%" + likeEscape(word) + "%"})
 	if err != nil {
-		return orderedList{}, err
+		return nil, err
 	}
+	in, err := db.readmeIDs(ctx, tx, word)
+	return append(ids, in...), err
+}
+
+// sortedIDs returns the whole library in order.
+func sortedIDs(ctx context.Context, tx *sql.Tx, sort Sort, now time.Time) ([]int64, error) {
+	a := &args{}
 	var order string
 	switch sort {
 	case SortName:
@@ -99,17 +170,32 @@ func (db *DB) orderedIDs(ctx context.Context, tx *sql.Tx, text string, sort Sort
 	case SortSize:
 		order = sizeExpr + ` DESC, r.id`
 	case SortStatus:
-		order = fmt.Sprintf(statusRankSQL, status) + `, lower(r.full_name), r.id`
+		order = fmt.Sprintf(statusRankSQL, strings.Replace(statusSQL, "?", a.add(cantUpdateCutoff(now)), 1)) + `, lower(r.full_name), r.id`
 	default:
 		order = arrivedSQL + ` DESC NULLS LAST, r.id DESC`
 	}
-	ids, err := pageIDs(ctx, tx, `SELECT r.id FROM repos r WHERE `+where+` ORDER BY `+order, a.list)
-	if err != nil {
-		return orderedList{}, err
+	return selectIDs(ctx, tx, `SELECT r.id FROM repos r WHERE r.removed_at IS NULL ORDER BY `+order, a.list)
+}
+
+// selectIDs runs a query for ids and returns them in its order. They come
+// as one value: a row each takes the driver longer than finding them.
+func selectIDs(ctx context.Context, tx *sql.Tx, q string, list []any) ([]int64, error) {
+	var joined sql.NullString
+	if err := tx.QueryRowContext(ctx, `SELECT group_concat(id) FROM (`+q+`)`, list...).Scan(&joined); err != nil {
+		return nil, err
 	}
-	l := orderedList{key: k, at: now, ids: ids, notes: notes}
-	db.lists.put(l)
-	return l, nil
+	ids := make([]int64, 0, strings.Count(joined.String, ",")+1)
+	for s := range strings.SplitSeq(joined.String, ",") {
+		if s == "" {
+			continue
+		}
+		id, err := strconv.ParseInt(s, 10, 64)
+		if err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, nil
 }
 
 // ListIDs returns the ids of everything a query finds, in the list's order,

@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"fmt"
+	"math/rand/v2"
+	"strings"
 	"time"
 
 	"starvault/core/domain"
@@ -56,11 +58,17 @@ func (rs *Rows) setup(r *results, path string) {
 		}
 	}
 	r.metric("sqlite_insert_10k_ms", time.Since(t0).Milliseconds())
+	t0 = time.Now()
+	if err := rs.readmes(ctx, now); err != nil {
+		r.check("SQLite index with FTS5", true, false, err.Error())
+		return
+	}
+	r.metric("sqlite_readmes_10k_ms", time.Since(t0).Milliseconds())
 
 	// Find runs one query per keystroke; the budget is 30 ms (P3).
 	var worst time.Duration
 	worstQuery := ""
-	for _, q := range []string{"j", "js", "jso", "json", "json pars", "term", "vec asy", "owner:owner12", "size:>100mb"} {
+	for _, q := range []string{"j", "js", "jso", "json", "json pars", "term", "vec asy", "the", "install the", "license usage json", "owner:owner12", "size:>100mb"} {
 		t := time.Now()
 		p, err := db.ListRepos(ctx, index.ListRequest{Query: q, Sort: index.SortStarred, Limit: 100}, now)
 		if err != nil {
@@ -82,7 +90,41 @@ func (rs *Rows) setup(r *results, path string) {
 	r.metric("find_page_ms", pageMs)
 	// Both run as the list scrolls: Find per keystroke, a page per scroll (P3).
 	r.check("SQLite index with FTS5", true, worstMs <= 30 && pageMs <= 30,
-		fmt.Sprintf("10,000 repos; slowest Find %.1f ms for %s; a page at offset 5,000 %.1f ms (budget 30 ms)", worstMs, worstQuery, pageMs))
+		fmt.Sprintf("10,000 repos with READMEs; slowest Find %.1f ms for %s; a page at offset 5,000 %.1f ms (budget 30 ms)", worstMs, worstQuery, pageMs))
+}
+
+// readmes keeps every repo and stores a README's words for it: a few words
+// that are in nearly all of them, and many that are in few.
+func (rs *Rows) readmes(ctx context.Context, now time.Time) error {
+	rnd := rand.New(rand.NewPCG(1, 2))
+	zipf := rand.NewZipf(rnd, 1.1, 4, 60000)
+	vocab := make([]string, 60001)
+	for i := range vocab {
+		vocab[i] = fmt.Sprintf("%c%c%c%d", 'a'+rnd.IntN(26), 'a'+rnd.IntN(26), 'a'+rnd.IntN(26), i%97)
+	}
+	copy(vocab, []string{"the", "and", "install", "usage", "for", "with", "you", "this", "license", "json", "terminal"})
+	for id := int64(1); id <= totalRows; id++ {
+		f := index.CopyFacts{Folder: fmt.Sprintf("kept/%d", id), FolderHead: "h", DiskBytes: id * 1000, History: domain.HistoryFull}
+		if _, err := rs.db.FinishDownload(ctx, id, f, now); err != nil {
+			return err
+		}
+	}
+	for {
+		docs, err := rs.db.ReadmesDue(ctx, 500)
+		if err != nil || len(docs) == 0 {
+			return err
+		}
+		for i := range docs {
+			var b strings.Builder
+			for range 200 + rnd.IntN(1200) {
+				b.WriteString(vocab[zipf.Uint64()] + " ")
+			}
+			docs[i].Text = b.String()
+		}
+		if _, err := rs.db.SetReadmes(ctx, docs); err != nil {
+			return err
+		}
+	}
 }
 
 // Page returns rows for the page's virtual list.

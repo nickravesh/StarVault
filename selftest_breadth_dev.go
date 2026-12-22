@@ -32,7 +32,7 @@ func (t *selfTest) breadth() bool {
 		{"drop a link on the window, and add it", t.breadthDrop},
 		{"add a GitHub token, see whose it is, and remove it", t.breadthToken},
 		{"select several repos, act on them together, and undo", t.breadthSelect},
-		{"read a README, open a link in it, and see it larger", t.breadthReadme},
+		{"read a README, open a link in it, and see it larger, and find a word in it", t.breadthReadme},
 	})
 	if ok {
 		t.note("breadthDone")
@@ -123,7 +123,8 @@ func (t *selfTest) breadthDrop(ctx context.Context) error {
 	return t.until("it's Safe with full history", func() bool { return len(t.found(ctx, "from:added is:safe")) == 3 })
 }
 
-// breadthReadme shows the README of loose/lantern, which has a script, a
+// breadthReadme shows the README of loose/lantern, and finds the repo by a
+// word that's only there. The README has a script, a
 // picture of its own and one elsewhere (tools/fakegithub). Its frame can't be
 // reached from the page, so this reads what the frame reads; wailscheck
 // clicks a link in such a frame.
@@ -150,6 +151,13 @@ func (t *selfTest) breadthReadme(ctx context.Context) error {
 	  if (document.title !== "StarVault") throw new Error("the title is now " + document.title);
 	  tap("Escape");
 	  await until("it to close", () => !large.isConnected);
+	  // A word that's only in that README.
+	  type(document.querySelector('input[aria-label="Find in vault"]'), "zanzibarite");
+	  await until("the repo with the word", () => {
+	    const rows = [...document.querySelectorAll("[role=option]")];
+	    return rows.length === 1 && rows[0].getAttribute("aria-label").startsWith("loose/lantern,");
+	  });
+	  type(document.querySelector('input[aria-label="Find in vault"]'), "");
 	`); err != nil {
 		return err
 	}

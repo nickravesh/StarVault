@@ -169,25 +169,8 @@ const sourcesSQL = `(SELECT json_group_array(CASE WHEN s.removed_at IS NOT NULL 
 	FROM memberships m JOIN sources s ON s.id = m.source_id
 	WHERE m.repo_id = r.id AND m.left_at IS NULL AND (s.removed_at IS NULL OR s.kind = 'stars'))`
 
-// pageIDs runs a query that selects repo ids, in order.
-func pageIDs(ctx context.Context, tx *sql.Tx, q string, list []any) ([]int64, error) {
-	rows, err := tx.QueryContext(ctx, q, list...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
-}
-
-// compileFilter turns a parsed query into a WHERE clause over repos r.
+// compileFilter turns a query's tokens into a WHERE clause over repos r.
+// Plain words are looked up by wordIDs.
 func compileFilter(q query.Query, a *args, status string) (string, error) {
 	conds := []string{"r.removed_at IS NULL"}
 	for _, t := range q.Terms {
@@ -205,10 +188,6 @@ func compileFilter(q query.Query, a *args, status string) (string, error) {
 
 func compileTerm(t query.Term, a *args, status string) (string, error) {
 	switch t.Key {
-	case "":
-		fts := `"` + strings.ReplaceAll(t.Value, `"`, `""`) + `"*`
-		return fmt.Sprintf(`(r.id IN (SELECT rowid FROM repos_fts WHERE repos_fts MATCH %s) OR r.full_name LIKE %s ESCAPE '\')`,
-			a.add(fts), a.add("%"+likeEscape(t.Value)+"%")), nil
 	case "owner":
 		return fmt.Sprintf(`lower(substr(r.full_name, 1, instr(r.full_name, '/') - 1)) = %s`, a.add(t.Value)), nil
 	case "topic":

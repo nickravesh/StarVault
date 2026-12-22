@@ -213,7 +213,7 @@ const safeHelpers = `
     field.dispatchEvent(new Event("input", { bubbles: true }));
   };
   const button = (what, re, root = document) =>
-    until(what, () => [...root.querySelectorAll("button")].find((b) => re.test(b.textContent.trim()) && !b.disabled));
+    until(what, () => [...root.querySelectorAll("button")].find((b) => re.test(b.textContent.trim()) && !b.disabled && !b.closest("dialog:not([open])")));
   const says = (what, re) => until(what, () => re.test(document.body.innerText));
   const list = () => document.querySelector("[role=listbox]");
   // pick finds a repo and selects it, then waits for its details.
@@ -474,6 +474,7 @@ func (t *selfTest) safeMove(ctx context.Context) error {
 		return fmt.Errorf("%w (it's at %s, mode %q; %d entries left in the old folder; moved: %t, leftovers: %t)",
 			err, s.Vault.Path, s.Mode, len(left), t.hasActivity(ctx, "vaultMoved"), t.hasActivity(ctx, "moveLeftovers"))
 	}
+	t.vaultDir = dest // for the steps after this one
 	if !t.hasActivity(ctx, "vaultMoved") {
 		return fmt.Errorf("the move isn't in Activity")
 	}

@@ -73,7 +73,10 @@ func (t *selfTest) breadthFollow(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
+	// The scenario before this one leaves its words in Find.
 	if err := t.page(`
+	  type(document.querySelector('input[aria-label="Find in vault"]'), "");
+	  (await button("All repos", /^All repos/)).click();
 	  (await button("Add", /^Add/)).click();
 	  (await until("the menu's GitHub profile…", () => [...document.querySelectorAll("[role=menuitem]")].find((m) => /^GitHub profile…/.test(m.innerText.trim())))).click();
 	  const sheet = await until("the sheet", () => document.querySelector('dialog[open][aria-labelledby="add-profile-h"]'));

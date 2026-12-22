@@ -21,6 +21,7 @@
   let answer: (() => void) | null = null;
 
   function choose(run: () => void) {
+    if (!dialog?.open) return; // it's been answered: Cancel stands
     answer = run;
     dialog?.close();
   }

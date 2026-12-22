@@ -141,13 +141,14 @@ Run on 2026-12-17: macOS 27.2 on Apple silicon, by hand and with the self-test; 
 
 ## 9. Phase 3 results
 
-Run on 2026-12-21: macOS 27.2 on Apple silicon. Windows and Ubuntu run in CI once the branch is pushed.
+Run on 2026-12-21 on macOS 27.2 (Apple silicon), and on 2026-12-22 in CI on Windows and Ubuntu, where everything passes at `ed71e6b`. The macOS CI job hasn't run for this branch: GitHub had no Mac free, three times.
 
 - **Big and safe in the real window** (`selftest_safe_dev.go`): Allow, Get full history, Remove, Undo and Restore, the question before removing a gone repo, the space limit, a missing drive, Rebuild index, Move vault by copying, and Verify Vault Now all pass, after the first minute and the living vault.
 - **Move vault** survives a kill at nine points of the copy and the commit. Writing these docs found a gap that no test covered: work done in a repo after it was copied was deleted with the old folder. It's fixed, and `TestMoveKeepsChangesMadeMeanwhile` and `TestMoveNeverDeletesWhatChanged` cover it.
 - **Repair** works for a damaged loose object and a damaged pack, with git 2.54. `git fetch --refetch` doesn't: it fails on the damaged object it already holds.
 - **Repacking** (K9): a geometric repack keeps every object, unreachable ones included, and a soak with frequent repacks and checks lost no refs.
 - **The folder warning** (P5) recognises iCloud Drive, `~/Library/CloudStorage`, OneDrive, Dropbox and Google Drive by path, and network drives by filesystem. **One rule is a guess:** when macOS syncs Desktop and Documents, iCloud Drive is expected to hold an entry for each, and that's how the warning recognises them. It hasn't been checked on a Mac with that setting on. If it's wrong, those two folders get no warning.
-- **The system Trash** is tested only in CI (`STARVAULT_TEST_TRASH=1`), so nobody's own Trash is filled.
+- **Windows and read-only files.** git makes its packs and objects read-only. Windows won't rename over such a file, and won't recycle a folder that holds one (`0x78`). CI caught both, in repair and in the Recycle Bin. Clearing the mark first fixed them.
+- **The system Trash** is tested only in CI (`STARVAULT_TEST_TRASH=1`), so nobody's own Trash is filled. It passes on Windows and Ubuntu. **On macOS it hasn't run yet.**
 
 **Not checked:** a real external drive being unplugged, two real computers sharing a vault, and vaults on exFAT, SMB or synced folders. These are E6, in phase 5.

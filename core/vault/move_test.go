@@ -241,3 +241,78 @@ func TestMoveResumesAfterKill(t *testing.T) {
 		})
 	}
 }
+
+// Repos stay usable during a copy, so the user can change one that's been
+// copied already. It's copied again before the move commits.
+func TestMoveKeepsChangesMadeMeanwhile(t *testing.T) {
+	var w *world
+	w, s := movedWorld(t, func(c *Config) {
+		c.MoveCopy = true
+		c.moveStep = func(step string) bool {
+			if step == "copied" {
+				write(t, filepath.Join(w.vaultDir, "owner0", "repo0", "idea.txt"), "during the copy")
+			}
+			return false
+		}
+	})
+	from := w.vaultDir
+	dest := filepath.Join(t.TempDir(), "StarVault")
+	if prob := s.MoveVault(ctx, dest); prob != nil {
+		t.Fatal(prob)
+	}
+	checkMoved(t, w, s, from, dest)
+	if b, err := os.ReadFile(filepath.Join(dest, "owner0", "repo0", "idea.txt")); err != nil || string(b) != "during the copy" {
+		t.Errorf("a change made during the copy: %q %v", b, err)
+	}
+}
+
+// What changes in the old folder after the move committed stays there: the
+// vault is used from its new place, and nothing that differs from what was
+// copied is deleted.
+func TestMoveNeverDeletesWhatChanged(t *testing.T) {
+	for _, tc := range []struct{ name, file, gone string }{
+		{"a repo", "owner0/repo0/idea.txt", "owner2/repo2"},
+		{"a file of the user's", "notes.txt", "owner0/repo0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var w *world
+			w, s := movedWorld(t, func(c *Config) {
+				c.MoveCopy = true
+				c.moveStep = func(step string) bool {
+					if step == "delete" {
+						write(t, filepath.Join(w.vaultDir, filepath.FromSlash(tc.file)), "after the commit")
+					}
+					return false
+				}
+			})
+			from := w.vaultDir
+			dest := filepath.Join(t.TempDir(), "StarVault")
+			if prob := s.MoveVault(ctx, dest); prob != nil {
+				t.Fatal(prob)
+			}
+			waitFor(t, "moved", 20*time.Second, func() bool {
+				info, prob := s.VaultInfo(ctx)
+				return prob == nil && info.Path == dest && hasActivity(t, s, "vaultMoved")
+			})
+			if !hasActivity(t, s, "moveLeftovers") {
+				t.Error("what's left in the old folder isn't noted")
+			}
+			if b, err := os.ReadFile(filepath.Join(from, filepath.FromSlash(tc.file))); err != nil || string(b) != "after the commit" {
+				t.Errorf("the change in the old folder: %q %v", b, err)
+			}
+			if exists(filepath.Join(from, filepath.FromSlash(tc.gone))) {
+				t.Errorf("%s didn't change, so it goes", tc.gone)
+			}
+			if vf, prob := readVaultFile(from); prob != nil || vf.MovedTo != dest {
+				t.Errorf("the old folder still says where the vault went: %+v %v", vf, prob)
+			}
+		})
+	}
+}
+
+func write(t *testing.T, p, s string) {
+	t.Helper()
+	if err := os.WriteFile(p, []byte(s), 0o644); err != nil {
+		t.Error(err)
+	}
+}

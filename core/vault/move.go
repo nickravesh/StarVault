@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -19,7 +20,9 @@ import (
 // commits: the destination's vault.json is written and read back, settings
 // switch to it, the old vault.json records where the vault went, and
 // StarVault reopens at the destination. Only then is the old folder
-// deleted. Every step is recorded in the index, so a move interrupted at
+// deleted. Repos stay usable meanwhile, so one the user changes after it was
+// copied is copied again before the commit, and anything that changed after
+// that stays in the old folder. Every step is recorded in the index, so a move interrupted at
 // any point resumes from what's on disk.
 
 // MoveProgress is a move in progress, for the summary line.
@@ -305,39 +308,40 @@ func (v *openVault) copyVault(ctx context.Context, m index.Move) error {
 	if err != nil {
 		return err
 	}
-	folders := map[string]bool{}
+	folders := make([]string, 0, len(kept))
 	for _, k := range kept {
-		folders[strings.ToLower(k.Folder)] = true
+		folders = append(folders, k.Folder)
 	}
 	v.setMoveProgress(m.Destination, len(done), len(kept), false)
 	for _, k := range kept {
-		if done[k.ID] {
+		if _, ok := done[k.ID]; ok {
 			continue
 		}
 		if v.step("repo") {
 			return errStopped
 		}
-		if err := v.copyRepo(ctx, k, m.Destination); err != nil {
+		if done[k.ID], err = v.copyRepo(ctx, k, m.Destination); err != nil {
 			return err
 		}
-		done[k.ID] = true
 		v.setMoveProgress(m.Destination, len(done), len(kept), false)
 	}
 	if v.step("copied") {
 		return errStopped
 	}
+	if err := v.copyChanged(ctx, kept, done, m.Destination); err != nil {
+		return err
+	}
 	// Everything else: the Removed area, the README, anything the user
 	// put in the vault. Repos, staging and this computer's lock aren't.
-	skip := func(rel string) bool {
-		low := strings.ToLower(rel)
-		switch low {
-		case ".starvault/staging", ".starvault/lock", ".starvault/vault.json", ".starvault/" + markerName,
-			".starvault/" + snapshotName, ".starvault/" + snapshotName + ".tmp":
-			return true
-		}
-		return folders[low]
+	skip := skipInMove(folders)
+	rest, err := treeSignature(ctx, v.path, skip)
+	if err != nil {
+		return err
 	}
 	if _, err := copyTree(ctx, v.path, m.Destination, skip); err != nil {
+		return err
+	}
+	if err := v.db.SetMoveRest(ctx, rest); err != nil {
 		return err
 	}
 	if err := v.db.Snapshot(ctx, filepath.Join(m.Destination, ".starvault", snapshotName)); err != nil {
@@ -364,45 +368,107 @@ func (v *openVault) copyVault(ctx context.Context, m index.Move) error {
 	return v.db.SetMoveState(context.Background(), index.MoveCommitting)
 }
 
-// copyRepo copies one repo's folder and verifies the copy: the same
-// entries and bytes, and git finds every object it needs.
-func (v *openVault) copyRepo(ctx context.Context, k index.KeptFolder, dest string) error {
-	src := filepath.Join(v.path, filepath.FromSlash(k.Folder))
-	dst := filepath.Join(dest, filepath.FromSlash(k.Folder))
-	if _, err := os.Lstat(src); errors.Is(err, os.ErrNotExist) {
-		// Deleted by hand: the move doesn't stop for it; the folder check
-		// finds it missing at the new place.
-		return v.db.MarkMoved(ctx, k.ID, 0, 0, v.s.cfg.Now())
+// skipInMove leaves out of a move's last copy what's copied or written on
+// its own: the repos, staging, and StarVault's own files.
+func skipInMove(folders []string) func(rel string) bool {
+	repos := map[string]bool{}
+	for _, f := range folders {
+		repos[strings.ToLower(f)] = true
 	}
-	// A copy an interrupted move left half done is made again.
-	if err := os.RemoveAll(dst); err != nil {
-		return err
+	return func(rel string) bool {
+		low := strings.ToLower(rel)
+		switch low {
+		case ".starvault/staging", ".starvault/lock", ".starvault/vault.json", ".starvault/" + markerName,
+			".starvault/" + snapshotName, ".starvault/" + snapshotName + ".tmp":
+			return true
+		}
+		return repos[low]
 	}
-	copied, err := copyTree(ctx, src, dst, nil)
-	if err != nil {
-		return err
-	}
-	there, err := countTree(dst, nil)
-	if err != nil {
-		return err
-	}
-	here, err := countTree(src, nil)
-	if err != nil {
-		return err
-	}
-	if there != copied || there != here {
-		return fmt.Errorf("%s: the copy has %d entries and %d bytes, the original %d and %d", k.FullName, there.Entries, there.Bytes, here.Entries, here.Bytes)
-	}
-	if res, err := v.git.Verify(ctx, dst, false); err != nil {
-		return err
-	} else if res.Damaged > 0 {
-		// A faithful copy of a damaged original isn't the move's doing;
-		// verification reports it later.
-		if orig, err := v.git.Verify(ctx, src, false); err != nil || orig.Damaged == 0 {
-			return fmt.Errorf("%s: the copy didn't verify: %s", k.FullName, res.Detail)
+}
+
+// copyChanged copies again the repos that changed since they were copied:
+// the user can work in them while the vault is moving. A repo that keeps
+// changing isn't waited for: what changes after its last copy stays in the
+// old folder.
+func (v *openVault) copyChanged(ctx context.Context, kept []index.KeptFolder, done map[int64]index.Moved, dest string) error {
+	for range 3 {
+		again := 0
+		for _, k := range kept {
+			sig, err := treeSignature(ctx, filepath.Join(v.path, filepath.FromSlash(k.Folder)), nil)
+			if err != nil {
+				return err
+			}
+			// A folder deleted meanwhile keeps the copy made of it.
+			if sig == "" || sig == done[k.ID].Signature {
+				continue
+			}
+			if done[k.ID], err = v.copyRepo(ctx, k, dest); err != nil {
+				return err
+			}
+			again++
+		}
+		if again == 0 {
+			break
 		}
 	}
-	return v.db.MarkMoved(ctx, k.ID, copied.Entries, copied.Bytes, v.s.cfg.Now())
+	return nil
+}
+
+// copyRepo copies one repo's folder and verifies the copy: the same
+// entries and bytes, and git finds every object it needs. If the original
+// changes meanwhile, it starts over.
+func (v *openVault) copyRepo(ctx context.Context, k index.KeptFolder, dest string) (index.Moved, error) {
+	src := filepath.Join(v.path, filepath.FromSlash(k.Folder))
+	dst := filepath.Join(dest, filepath.FromSlash(k.Folder))
+	moved := index.Moved{Folder: k.Folder}
+	for try := 1; ; try++ {
+		sig, err := treeSignature(ctx, src, nil)
+		if err != nil {
+			return moved, err
+		}
+		if sig == "" {
+			// Deleted by hand: the move doesn't stop for it; the folder
+			// check finds it missing at the new place.
+			return moved, v.db.MarkMoved(ctx, k.ID, moved, v.s.cfg.Now())
+		}
+		// A copy an interrupted move left half done is made again.
+		if err := os.RemoveAll(dst); err != nil {
+			return moved, err
+		}
+		copied, copyErr := copyTree(ctx, src, dst, nil)
+		if ctx.Err() != nil {
+			return moved, ctx.Err()
+		}
+		if after, err := treeSignature(ctx, src, nil); err != nil {
+			return moved, err
+		} else if after != sig {
+			if try < 5 {
+				continue
+			}
+			return moved, fmt.Errorf("%s kept changing while it was copied", k.FullName)
+		}
+		if copyErr != nil {
+			return moved, copyErr
+		}
+		there, err := countTree(dst, nil)
+		if err != nil {
+			return moved, err
+		}
+		if there != copied {
+			return moved, fmt.Errorf("%s: the copy has %d entries and %d bytes, the original %d and %d", k.FullName, there.Entries, there.Bytes, copied.Entries, copied.Bytes)
+		}
+		if res, err := v.git.Verify(ctx, dst, false); err != nil {
+			return moved, err
+		} else if res.Damaged > 0 {
+			// A faithful copy of a damaged original isn't the move's
+			// doing; verification reports it later.
+			if orig, err := v.git.Verify(ctx, src, false); err != nil || orig.Damaged == 0 {
+				return moved, fmt.Errorf("%s: the copy didn't verify: %s", k.FullName, res.Detail)
+			}
+		}
+		moved.Signature, moved.Files, moved.Bytes = sig, copied.Entries, copied.Bytes
+		return moved, v.db.MarkMoved(ctx, k.ID, moved, v.s.cfg.Now())
+	}
 }
 
 func (v *openVault) setMoveProgress(dest string, done, total int, finishing bool) {
@@ -509,13 +575,98 @@ func (v *openVault) finishMove(m index.Move) {
 			_ = v.db.EndMove(context.Background())
 			return
 		}
-		if err := os.RemoveAll(m.Source); err != nil {
-			// Something kept a file open; the rest is gone, and the
-			// folder's vault.json, if left, says where the vault went.
-			v.activity("moveLeftovers", 0, 0, map[string]any{"from": m.Source})
+		left := v.deleteOld(m)
+		if v.ctx.Err() != nil {
+			return // quitting: the next launch carries on
+		}
+		if !left.none() {
+			v.activity("moveLeftovers", 0, 0, map[string]any{"from": m.Source, "names": left.changed, "rest": left.rest})
 		}
 	}
 	_ = os.Remove(filepath.Join(m.Destination, ".starvault", markerName))
 	_ = v.db.EndMove(context.Background())
 	v.activity("vaultMoved", 0, 0, map[string]any{"from": m.Source, "to": m.Destination})
+}
+
+// leftovers is what a move left in the old folder.
+type leftovers struct {
+	changed []string // repos that changed after they were copied
+	rest    bool     // something else in the folder changed
+	busy    bool     // something couldn't be deleted: a file open in an app
+}
+
+func (l leftovers) none() bool { return len(l.changed) == 0 && !l.rest && !l.busy }
+
+// deleteOld deletes a moved vault's old folder, except what changed there
+// since it was copied: that exists nowhere else. If anything stays, so does
+// the old vault.json, which says where the vault went.
+func (v *openVault) deleteOld(m index.Move) leftovers {
+	left := leftovers{changed: []string{}}
+	done, err := v.db.MovedRepos(v.ctx)
+	if err != nil {
+		left.busy = true
+		return left
+	}
+	repos := make([]index.Moved, 0, len(done))
+	folders := make([]string, 0, len(done))
+	for _, r := range done {
+		repos = append(repos, r)
+		folders = append(folders, r.Folder)
+	}
+	sort.Slice(repos, func(i, j int) bool { return repos[i].Folder < repos[j].Folder })
+
+	// Everything is set aside in staging first, in one step, so a deletion
+	// that a crash interrupts isn't taken for a change of the user's.
+	staging := filepath.Join(m.Source, ".starvault", "staging")
+	_ = os.RemoveAll(staging) // what an earlier try had set aside
+	n := 0
+	del := func(p string) {
+		if !exists(p) {
+			return
+		}
+		n++
+		aside := filepath.Join(staging, fmt.Sprintf("old-%d", n))
+		if os.MkdirAll(staging, 0o755) != nil || os.Rename(p, aside) != nil || os.RemoveAll(aside) != nil {
+			left.busy = true
+		}
+	}
+	for _, r := range repos {
+		dir := filepath.Join(m.Source, filepath.FromSlash(r.Folder))
+		sig, err := treeSignature(v.ctx, dir, nil)
+		if v.ctx.Err() != nil {
+			return left
+		}
+		switch {
+		case err != nil:
+			left.busy = true
+		case sig == "": // gone already
+		case sig != r.Signature:
+			left.changed = append(left.changed, r.Folder)
+		default:
+			del(dir)
+			_ = os.Remove(filepath.Dir(dir)) // the owner folder, if now empty
+		}
+	}
+	rest, err := treeSignature(v.ctx, m.Source, skipInMove(folders))
+	if v.ctx.Err() != nil {
+		return left
+	}
+	left.rest = err != nil || (rest != m.RestSignature && rest != noFiles)
+	if !left.none() {
+		return left
+	}
+	del(filepath.Join(m.Source, ".starvault", "removed"))
+	entries, err := os.ReadDir(m.Source)
+	if err != nil {
+		left.busy = true
+	}
+	for _, e := range entries {
+		if e.Name() != ".starvault" {
+			del(filepath.Join(m.Source, e.Name()))
+		}
+	}
+	if left.none() && os.RemoveAll(m.Source) != nil {
+		left.busy = true
+	}
+	return left
 }

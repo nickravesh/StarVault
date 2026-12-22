@@ -2,6 +2,10 @@ package vault
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -157,6 +161,64 @@ func countTree(root string, skip func(rel string) bool) (treeCount, error) {
 	})
 	return n, err
 }
+
+// treeSignature sums up what a tree looks like without reading its files:
+// every file and link, with its permissions, size and modification time. If
+// it differs from an earlier one, something in the tree changed. Folders
+// aren't in it (an empty one holds nothing to lose), nor the files Finder
+// and Explorer leave behind when a folder is only looked at. A tree that
+// doesn't exist has the signature "", and one with no files noFiles.
+func treeSignature(ctx context.Context, root string, skip func(rel string) bool) (string, error) {
+	if _, err := os.Lstat(root); errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	h := sha256.New()
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil || rel == "." {
+			return err
+		}
+		if skip != nil && skip(filepath.ToSlash(rel)) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		switch d.Name() {
+		case ".DS_Store", "Thumbs.db", "desktop.ini":
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		switch {
+		case info.Mode()&fs.ModeSymlink != 0:
+			link, err := os.Readlink(p)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(h, "%q %v %q\n", rel, info.Mode(), link)
+		case info.IsDir():
+		default:
+			fmt.Fprintf(h, "%q %v %d %d\n", rel, info.Mode(), info.Size(), info.ModTime().UnixNano())
+		}
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// noFiles is treeSignature of a tree with no files in it.
+var noFiles = hex.EncodeToString(sha256.New().Sum(nil))
 
 // removeFile removes a file or link if there is one.
 func removeFile(p string) error {

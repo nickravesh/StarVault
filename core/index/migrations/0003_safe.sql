@@ -49,12 +49,20 @@ CREATE TABLE vault_move (
   source      TEXT NOT NULL,
   destination TEXT NOT NULL,
   state       TEXT NOT NULL CHECK (state IN ('copying', 'committing', 'cleaning')),
-  started_at  TEXT NOT NULL
+  started_at  TEXT NOT NULL,
+  -- What the vault's own files outside the repos looked like when copied.
+  rest_signature TEXT NOT NULL DEFAULT ''
 ) STRICT;
 
+-- signature is what the original looked like when it was copied: a repo
+-- that differs now was changed since, so it's copied again before the move
+-- commits, and never deleted after.
+
 CREATE TABLE move_done (
-  repo_id INTEGER PRIMARY KEY REFERENCES repos (id),
-  files   INTEGER NOT NULL,
-  bytes   INTEGER NOT NULL,
-  done_at TEXT NOT NULL
+  repo_id   INTEGER PRIMARY KEY REFERENCES repos (id),
+  folder    TEXT NOT NULL,
+  signature TEXT NOT NULL,
+  files     INTEGER NOT NULL,
+  bytes     INTEGER NOT NULL,
+  done_at   TEXT NOT NULL
 ) STRICT;

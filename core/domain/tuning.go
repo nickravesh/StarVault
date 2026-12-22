@@ -113,10 +113,9 @@ const (
 	VerifyFullEvery = 90 * 24 * time.Hour
 	RepackEvery     = 7 * 24 * time.Hour
 
-	// LockHeartbeat is how often the vault lock is refreshed. Where the
-	// filesystem has no OS lock, a lock older than LockStaleAfter counts as
-	// abandoned (system design §3.9).
-	LockHeartbeat  = time.Minute
+	// LockStaleAfter: the vault lock's heartbeat is written every slow pass.
+	// Where the filesystem has no OS lock, or the holder is another
+	// computer, one older than this counts as abandoned (system design §3.9).
 	LockStaleAfter = 5 * time.Minute
 
 	// MissingPoll is how often a missing vault is looked for (spec §4).

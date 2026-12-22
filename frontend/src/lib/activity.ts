@@ -113,8 +113,15 @@ export function line(e: ActivityEntry): Line {
       return l(`Cancelled moving the vault to ${str(d.to)}; it stays where it was`, "", undefined);
     case "moveFailed":
       return l(`Couldn't move the vault to ${str(d.to)}; it stays where it was`, "", undefined);
-    case "moveLeftovers":
+    case "moveLeftovers": {
+      const names = Array.isArray(d.names) ? d.names.map(str) : [];
+      if (names.length > 0 || d.rest) {
+        // It exists only there: never suggest deleting the folder.
+        const what = names.length > 0 ? `: ${names.join(", ")}` : "";
+        return l(`What changed while the vault was moving is still at ${str(d.from)}${what}`, "", undefined);
+      }
       return l(`Some files at ${str(d.from)} couldn't be deleted after the move; you can delete that folder`, "", undefined);
+    }
     case "damaged": {
       const n = num(d.count);
       return l("", `: ${plural(n, "file", "files")} in its history ${n === 1 ? "is" : "are"} damaged on disk, and GitHub couldn't replace ${n === 1 ? "it" : "them"}`);

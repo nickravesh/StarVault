@@ -25,13 +25,26 @@ type Move struct {
 	Destination string
 	State       string
 	StartedAt   time.Time
+	// RestSignature is what everything outside the repos looked like when
+	// it was copied; "" before that.
+	RestSignature string
+}
+
+// Moved is a repo a move has copied and verified.
+type Moved struct {
+	Folder string // relative to the vault, with forward slashes
+	// Signature is what the original looked like when it was copied; ""
+	// if it had no folder.
+	Signature string
+	Files     int
+	Bytes     int64
 }
 
 // MoveInProgress returns the move in progress; ok is false if there's none.
 func (db *DB) MoveInProgress(ctx context.Context) (m Move, ok bool, err error) {
 	var started string
-	err = db.r.QueryRowContext(ctx, `SELECT source, destination, state, started_at FROM vault_move WHERE id = 1`).
-		Scan(&m.Source, &m.Destination, &m.State, &started)
+	err = db.r.QueryRowContext(ctx, `SELECT source, destination, state, started_at, rest_signature FROM vault_move WHERE id = 1`).
+		Scan(&m.Source, &m.Destination, &m.State, &started, &m.RestSignature)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Move{}, false, nil
 	}
@@ -70,6 +83,16 @@ func (db *DB) SetMoveState(ctx context.Context, state string) error {
 	return err
 }
 
+// SetMoveRest records what the files outside the repos looked like when they
+// were copied.
+func (db *DB) SetMoveRest(ctx context.Context, signature string) error {
+	_, err := db.write(ctx, func(tx *sql.Tx) (bool, error) {
+		_, err := tx.ExecContext(ctx, `UPDATE vault_move SET rest_signature = ? WHERE id = 1`, signature)
+		return false, err
+	})
+	return err
+}
+
 // EndMove forgets the move: finished or cancelled.
 func (db *DB) EndMove(ctx context.Context) error {
 	_, err := db.write(ctx, func(tx *sql.Tx) (bool, error) {
@@ -84,29 +107,31 @@ func (db *DB) EndMove(ctx context.Context) error {
 }
 
 // MovedRepos lists the repos already copied and verified.
-func (db *DB) MovedRepos(ctx context.Context) (map[int64]bool, error) {
-	rows, err := db.r.QueryContext(ctx, `SELECT repo_id FROM move_done`)
+func (db *DB) MovedRepos(ctx context.Context) (map[int64]Moved, error) {
+	rows, err := db.r.QueryContext(ctx, `SELECT repo_id, folder, signature, files, bytes FROM move_done`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := map[int64]bool{}
+	out := map[int64]Moved{}
 	for rows.Next() {
 		var id int64
-		if err := rows.Scan(&id); err != nil {
+		var m Moved
+		if err := rows.Scan(&id, &m.Folder, &m.Signature, &m.Files, &m.Bytes); err != nil {
 			return nil, err
 		}
-		out[id] = true
+		out[id] = m
 	}
 	return out, rows.Err()
 }
 
 // MarkMoved records a repo as copied and verified.
-func (db *DB) MarkMoved(ctx context.Context, repoID int64, files int, bytes int64, now time.Time) error {
+func (db *DB) MarkMoved(ctx context.Context, repoID int64, m Moved, now time.Time) error {
 	_, err := db.write(ctx, func(tx *sql.Tx) (bool, error) {
-		_, err := tx.ExecContext(ctx, `INSERT INTO move_done (repo_id, files, bytes, done_at) VALUES (?, ?, ?, ?)
-			ON CONFLICT (repo_id) DO UPDATE SET files = excluded.files, bytes = excluded.bytes, done_at = excluded.done_at`,
-			repoID, files, bytes, ts(now))
+		_, err := tx.ExecContext(ctx, `INSERT INTO move_done (repo_id, folder, signature, files, bytes, done_at) VALUES (?, ?, ?, ?, ?, ?)
+			ON CONFLICT (repo_id) DO UPDATE SET folder = excluded.folder, signature = excluded.signature,
+				files = excluded.files, bytes = excluded.bytes, done_at = excluded.done_at`,
+			repoID, m.Folder, m.Signature, m.Files, m.Bytes, ts(now))
 		return false, err
 	})
 	return err

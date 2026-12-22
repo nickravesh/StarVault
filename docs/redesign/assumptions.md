@@ -198,6 +198,10 @@ Run on 2026-12-22 on macOS 27.2 (Apple silicon), against the fake GitHub. **CI p
 The second run (`2f75a25`) confirmed those three fixes. Ubuntu passed everything, with the slowest Find at 20.8 ms; it was 26.4 ms on Windows and 18.1 ms on macOS. Windows passed every test and the whole self-test. Two things failed:
 
 - **macOS:** ⌘⌫ did nothing in the self-test, the failure CI has had there since phase 3. The likely cause: on a slow start the window didn't know yet that it was on a Mac, and ignored every ⌘ shortcut. Making the window believe that gives the same failure on this Mac. Fixed, and waiting for the next run.
-- **Windows:** in the Wails checklist, a click on a link in a README frame didn't reach the app within 0.7 s. **Not explained yet**: the machine was slow (the page took 23 s to start), but the app's self-test only fetches the link's address, so nothing else proves that a click works there. The check now waits up to 15 s, clicks a second time, and says what the browser blocked.
+- **Windows:** in the Wails checklist, a click on a link in a README frame didn't reach the app within 0.7 s.
+
+The third run (`65b30ef`): Ubuntu passed everything again. **macOS didn't run**: GitHub had no machine free for 15 minutes and gave up, so the ⌘ fix is still unconfirmed there. Windows passed everything but the README link, which now had 15 s and a second click and still never arrived.
+
+- **Windows:** so **README links did nothing there**. The likely cause is WebView2's older request filter, which Wails uses and Microsoft calls deprecated because of how it treats frames. On Windows the README's frame now has the app's origin, and still no scripts. The checklist tries that frame, and the self-test clicks a link in the real README there. Both pass on this Mac with that frame; Windows itself is waiting for the next run.
 
 **Not checked:** a token made on the real GitHub (G11), a real avatar, terminals other than macOS's own, and the save dialog of Export Activity, which the self-test answers by itself.

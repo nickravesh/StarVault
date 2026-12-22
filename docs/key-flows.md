@@ -489,11 +489,11 @@ flowchart LR
   I -- "click: /readme/RANDOM/3" --> O["the server looks 3 up and<br/>opens it in the browser"]
 ```
 
-- **The frame** runs no scripts, has no origin of its own and can load nothing but its embedded images (`policyFor`, `core/readme/server.go`). **Show images** allows remote ones for that README, because loading them tells other servers who's reading.
+- **The frame** runs no scripts, has no origin of its own (on Windows it has the app's, or [its links do nothing](gotchas.md)) and can load nothing but its embedded images (`policyFor`, `core/readme/server.go`). **Show images** allows remote ones for that README, because loading them tells other servers who's reading.
 - **Links** open in a small hidden frame inside it. The server answers *no content* and opens the address itself, only if it's `http`, `https` or `mailto`. Relative links go to the file on GitHub.
 - **Find.** After a download or update, `startWords` (`core/vault/words.go`) reads the READMEs that changed, up to 32 KB of text each, and stores their words in `readme.db` ([data-model.md](data-model.md#readme-words-readmedb)). Words of three letters or more are looked for there.
 
-**Tests:** `core/readme/readme_test.go`, with a corpus of attacks in `core/readme/testdata`; `core/vault/words_test.go`; the self-test clicks a link in the real frame.
+**Tests:** `core/readme/readme_test.go`, with a corpus of attacks in `core/readme/testdata`; `core/vault/words_test.go`; `tools/wailscheck` clicks a link in such a frame on every system, and the self-test clicks one in the real README on Windows.
 
 ## 23. Opening a preserved version
 

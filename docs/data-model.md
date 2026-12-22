@@ -292,7 +292,7 @@ One row per preserved ref ([the refs above](#the-vault-folder)): kind, the ref u
 
 ### `repos_fts` (`0001_init.sql:82`)
 
-An FTS5 external-content table over `full_name`, `description`, `topics_json` and `language`, kept in step by three triggers (`0001_init.sql:88`). Find words match it as quoted prefixes, OR a `LIKE` on `full_name` (`core/index/selection.go:150`).
+An FTS5 external-content table over `full_name`, `description`, `topics_json` and `language`, kept in step by three triggers (`0001_init.sql:88`). Find words match it as quoted prefixes, OR a `LIKE` on `full_name` (`core/index/selection.go:155`).
 
 ### README words (`readme.db`)
 
@@ -412,4 +412,4 @@ Anything it can't read as a token is searched as a plain word, so `c++:` still w
 
 Sorts are `starred` (newest star first, the default), `name`, `updated`, `size` and `status` (`core/index/read.go:17`). A page holds up to 1,000 rows, 200 by default (`core/index/read.go:112`).
 
-**Pages are slices of one ordered list.** `orderedIDs` (`core/index/selection.go:82`) works out the ids of a query in order once and keeps them, for up to 8 queries at one revision. A page selects its columns for its own ids only, so a page deep in 10,000 repos costs no more than the first, and Select All (`ListIDs`) gets exactly what the window shows. Each plain word is looked up once per query, by `wordIDs`.
+**Pages are slices of one ordered list.** `orderedIDs` (`core/index/selection.go:86`) works out the ids of a query in order once and keeps them, for the 8 queries used last at one revision. The whole library's order is one of them, and every search starts from it, so sorting (about 7 ms for 10,000 repos) happens once per revision, not once per search. A page selects its columns for its own ids only, so a page deep in 10,000 repos costs no more than the first, and Select All (`ListIDs`) gets exactly what the window shows. Each plain word is looked up once per query, by `wordIDs`.

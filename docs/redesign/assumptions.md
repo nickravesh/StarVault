@@ -155,7 +155,7 @@ Run on 2026-12-21 on macOS 27.2 (Apple silicon), and on 2026-12-22 in CI on Wind
 
 ## 10. Phase 4 results
 
-Run on 2026-12-22 on macOS 27.2 (Apple silicon), against the fake GitHub. **CI hasn't run for this branch yet**, so nothing here is confirmed on Windows or Linux.
+Run on 2026-12-22 on macOS 27.2 (Apple silicon), against the fake GitHub. **No CI run has passed yet.** The first one, the same day, found the three faults under "Found by CI".
 
 **Every story in [01-experience.md](01-experience.md) was walked.** "Self-test" means a step of it in the real window, which CI repeats. "By eye" means looked at in the app, in a browser through Wails' server mode.
 
@@ -185,8 +185,14 @@ Run on 2026-12-22 on macOS 27.2 (Apple silicon), against the fake GitHub. **CI h
 
 - **Worktrees (K10):** confirmed with git 2.54. An opened version follows Move vault and Move folder, and a rebuilt index finds the ones that were open.
 - **Hostile READMEs:** the corpus in `core/readme/testdata/attacks.md` comes out with nothing that runs or loads. READMEs built to be slow stop being parsed after a second.
-- **Library and Find speed (P3):** with 10,000 repos and their READMEs, the slowest Find took 18.3 ms and a page at row 5,000 took 3.7 ms, against a budget of 30 ms.
+- **Library and Find speed (P3):** the first CI run failed here: the slowest Find took 37 ms on Ubuntu (18 ms on this Mac), against a budget of 30 ms. After eight searches in a row the library's own order was forgotten, so the ninth sorted all 10,000 repos again. Now it's kept, and the sort itself is a third faster. The slowest Find now takes 11.1 ms on this Mac.
 - **The token's stores (P4)** are tested only in CI, so nobody's own Keychain is touched.
 - **The command line** works beside the app and after it quits. Its socket on Windows is untested until CI runs.
+
+**Found by CI** (first run, `f7aa504`), and fixed; the fixes are waiting for the next run:
+
+- **Ubuntu:** the slow Find above. It stopped the job before the self-test and the soak, which now run anyway.
+- **Windows:** Remove failed with "folder busy" just after a vault was opened. The likely cause is StarVault itself, which had the folder open to read its README. Moving a folder now waits for a short hold to end.
+- **Windows:** opening PowerShell or Command Prompt in a repo ran nothing (`TestStartConsole`).
 
 **Not checked:** a token made on the real GitHub (G11), a real avatar, terminals other than macOS's own, and the save dialog of Export Activity, which the self-test answers by itself.

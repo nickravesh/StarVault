@@ -18,6 +18,7 @@ import (
 	"starvault/core/gitengine"
 	"starvault/core/github"
 	"starvault/core/index"
+	"starvault/core/platform"
 )
 
 // A preserved version opens as a folder of its own under .starvault/opened/,
@@ -163,7 +164,7 @@ func (v *openVault) setAside(dir string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.Rename(dir, filepath.Join(aside, filepath.Base(dir))); err != nil {
+	if err := platform.Rename(dir, filepath.Join(aside, filepath.Base(dir))); err != nil {
 		_ = os.Remove(aside)
 		return err
 	}

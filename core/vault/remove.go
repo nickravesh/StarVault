@@ -15,6 +15,7 @@ import (
 	"starvault/core/domain"
 	"starvault/core/gitengine"
 	"starvault/core/index"
+	"starvault/core/platform"
 )
 
 // Removal (spec §3.6, system design §3.9). A removed repo's folder is
@@ -149,7 +150,7 @@ func (v *openVault) moveToRemoved(r index.Removal, src string) *domain.Problem {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return domain.Internal(err)
 	}
-	if err := os.Rename(src, filepath.Join(dir, path.Base(r.Folder))); err != nil {
+	if err := platform.Rename(src, filepath.Join(dir, path.Base(r.Folder))); err != nil {
 		_ = os.Remove(dir)
 		return domain.NewProblem(domain.CodeFolderBusy, domain.ScopeRepo,
 			"StarVault couldn't move "+repoName(r.FullName)+" to Removed. If a file in it is open in another app, close it and try again.", err.Error())
@@ -288,7 +289,7 @@ func (v *openVault) restore(ctx context.Context, r index.Removal) *domain.Proble
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 			return domain.Internal(err)
 		}
-		if err := os.Rename(content, dst); err != nil {
+		if err := platform.Rename(content, dst); err != nil {
 			return domain.NewProblem(domain.CodeFolderBusy, domain.ScopeRepo,
 				"StarVault couldn't put "+repoName(r.FullName)+" back. If a file in it is open in another app, close it and try again.", err.Error())
 		}

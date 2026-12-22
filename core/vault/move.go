@@ -13,6 +13,7 @@ import (
 
 	"starvault/core/domain"
 	"starvault/core/index"
+	"starvault/core/platform"
 )
 
 // Move vault (spec §3.7, system design §3.9). On the same volume it's one
@@ -187,7 +188,7 @@ func (v *openVault) renameTo(dest string) error {
 	// An empty folder chosen as the destination makes way; os.Remove
 	// removes only an empty one.
 	_ = os.Remove(dest)
-	return os.Rename(v.path, dest)
+	return platform.Rename(v.path, dest)
 }
 
 // retakeLock takes the vault's lock again after a rename that didn't
@@ -628,7 +629,7 @@ func (v *openVault) deleteOld(m index.Move) leftovers {
 		}
 		n++
 		aside := filepath.Join(staging, fmt.Sprintf("old-%d", n))
-		if os.MkdirAll(staging, 0o755) != nil || os.Rename(p, aside) != nil || os.RemoveAll(aside) != nil {
+		if os.MkdirAll(staging, 0o755) != nil || platform.Rename(p, aside) != nil || os.RemoveAll(aside) != nil {
 			left.busy = true
 		}
 	}

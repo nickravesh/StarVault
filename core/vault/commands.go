@@ -217,20 +217,20 @@ func (s *Service) MoveFolder(ctx context.Context, id int64) *domain.Problem {
 		if caseOnly {
 			// Case-insensitive disks need a step through another name.
 			tmp := from + ".moving"
-			if err := os.Rename(from, tmp); err != nil {
+			if err := platform.Rename(from, tmp); err != nil {
 				return moveProblem(err)
 			}
 			from = tmp
 		}
-		if err := os.Rename(from, to); err != nil {
+		if err := platform.Rename(from, to); err != nil {
 			if caseOnly {
-				_ = os.Rename(from, rv.Path)
+				_ = platform.Rename(from, rv.Path)
 			}
 			return moveProblem(err)
 		}
 		rev, err := v.db.SetFolder(ctx, id, folder)
 		if err != nil {
-			_ = os.Rename(to, rv.Path)
+			_ = platform.Rename(to, rv.Path)
 			return domain.Internal(err)
 		}
 		_ = os.Remove(filepath.Dir(rv.Path)) // the old owner folder, if now empty

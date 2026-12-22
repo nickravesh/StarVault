@@ -90,8 +90,8 @@ func Text(dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer root.Close()
 	src, err := read(root)
+	root.Close() // Windows can't move a folder that's open
 	if err == ErrNone {
 		return "", nil
 	}

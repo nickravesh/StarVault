@@ -12,6 +12,7 @@ import (
 	"starvault/core/domain"
 	"starvault/core/gitengine"
 	"starvault/core/index"
+	"starvault/core/platform"
 )
 
 // The executor runs one operation for one repo: a first download or an
@@ -117,7 +118,7 @@ func (v *openVault) place(ctx context.Context, w index.Work, staging string, cr 
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if err := os.Rename(staging, final); err != nil {
+	if err := platform.Rename(staging, final); err != nil {
 		return domain.Internal(err)
 	}
 	// From here the copy exists; record it even if StarVault is quitting.

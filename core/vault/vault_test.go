@@ -36,7 +36,8 @@ func (f *fakeOpener) Open(id, dir string) error {
 	f.opened = append(f.opened, id+":"+dir)
 	return nil
 }
-func (f *fakeOpener) Reveal(path string) error { return f.Open("reveal", path) }
+func (f *fakeOpener) Reveal(path string) error  { return f.Open("reveal", path) }
+func (f *fakeOpener) Terminal(dir string) error { return f.Open("terminal", dir) }
 
 type world struct {
 	gh       *testsupport.FakeGitHub

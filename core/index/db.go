@@ -30,6 +30,8 @@ var migrations embed.FS
 type DB struct {
 	w *sql.DB // the single writer
 	r *sql.DB // readers
+
+	lists listCache // recent orders of the library
 }
 
 // Open opens or creates the index at path and migrates it to the current

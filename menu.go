@@ -5,12 +5,13 @@ import (
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 
+	"starvault/core/platform"
 	"starvault/core/vault"
 )
 
-// eventCommand asks the window to run a menu command: "settings",
-// "activity", "updateSelected" or "updateAll". The window also handles the
-// same shortcuts itself where there's no native menu (Windows, Linux).
+// eventCommand asks the window to run a menu command ("settings", "copyPath",
+// "removeSelected", …; command() in Library.svelte lists them). The window
+// also handles the same shortcuts itself where there's no native menu.
 const eventCommand = "shell:command"
 
 func init() {
@@ -21,12 +22,7 @@ func init() {
 // from Update now (spec §2: ⌘R updates the selection, ⇧⌘R the vault). On
 // Windows the window shows no menu bar; the window handles the shortcuts.
 func (sh *shell) appMenu() *application.Menu {
-	command := func(name string) func(*application.Context) {
-		return func(*application.Context) {
-			sh.show()
-			sh.app.Event.Emit(eventCommand, name)
-		}
-	}
+	command := sh.command
 	m := application.NewMenu()
 
 	quit := func(*application.Context) { sh.quit() }
@@ -54,9 +50,27 @@ func (sh *shell) appMenu() *application.Menu {
 		file.Add("Quit StarVault").SetAccelerator("CmdOrCtrl+q").OnClick(quit)
 	}
 
-	m.AddRole(application.EditMenu)
+	// The Edit menu, but with our own Select All: the built-in one never
+	// reaches the window, so ⌘A couldn't select every repo.
+	edit := m.AddSubmenu("Edit")
+	edit.AddRole(application.Undo)
+	edit.AddRole(application.Redo)
+	edit.AddSeparator()
+	edit.AddRole(application.Cut)
+	edit.AddRole(application.Copy)
+	edit.AddRole(application.Paste)
+	edit.AddRole(application.Delete)
+	edit.Add("Select All").SetAccelerator("CmdOrCtrl+a").OnClick(command("selectAll"))
 
 	repo := m.AddSubmenu("Repo")
+	repo.Add("Open").OnClick(command("open"))
+	repo.Add("Show in " + platform.SystemOpener.Name).SetAccelerator("CmdOrCtrl+OptionOrAlt+r").OnClick(command("reveal"))
+	repo.Add("Open in Terminal").SetAccelerator("CmdOrCtrl+OptionOrAlt+t").OnClick(command("openTerminal"))
+	repo.Add("Open on GitHub").OnClick(command("openOnGitHub"))
+	repo.AddSeparator()
+	repo.Add("Copy Path").SetAccelerator("CmdOrCtrl+OptionOrAlt+c").OnClick(command("copyPath"))
+	repo.Add("Copy GitHub URL").SetAccelerator("CmdOrCtrl+Shift+c").OnClick(command("copyURL"))
+	repo.AddSeparator()
 	repo.Add("Update Now").SetAccelerator("CmdOrCtrl+r").OnClick(command("updateSelected"))
 	repo.Add("Update Everything Now").SetAccelerator("CmdOrCtrl+Shift+r").OnClick(command("updateAll"))
 	repo.AddSeparator()
@@ -81,6 +95,47 @@ func (sh *shell) appMenu() *application.Menu {
 	help.Add("Verify Vault Now").OnClick(command("verifyVault"))
 	help.Add("Rebuild Index…").OnClick(command("rebuildIndex"))
 	return m
+}
+
+// command returns a menu action that runs a command in the window.
+func (sh *shell) command(name string) func(*application.Context) {
+	return func(*application.Context) {
+		sh.show()
+		sh.app.Event.Emit(eventCommand, name)
+	}
+}
+
+// Context menus of the library's rows. Each row names the one it wants in
+// its --custom-contextmenu style (RepoList.svelte).
+const (
+	menuRepo    = "repo"         // a repo with a copy
+	menuWaiting = "repo-waiting" // one that needs the user's OK
+	menuNew     = "repo-new"     // one that isn't downloaded yet
+	menuRepos   = "repos"        // several selected
+)
+
+func (sh *shell) contextMenus() {
+	type item struct{ label, command string } // an empty label is a line
+	line := item{}
+	open := []item{{"Open", "open"}, {"Show in " + platform.SystemOpener.Name, "reveal"}, {"Open in Terminal", "openTerminal"}, line}
+	github := []item{{"Copy GitHub URL", "copyURL"}, {"Open on GitHub", "openOnGitHub"}, line}
+	update, remove := item{"Update Now", "updateSelected"}, item{"Remove", "removeSelected"}
+	for name, items := range map[string][]item{
+		menuRepo:    append(append(open, item{"Copy Path", "copyPath"}), append(github, update, line, remove)...),
+		menuWaiting: append([]item{{"Download Full History", "allowFull"}, {"Download Current Version Only", "allowCurrent"}, line}, append(github, remove)...),
+		menuNew:     append(github, update, line, remove),
+		menuRepos:   {update, line, {"Copy Paths", "copyPath"}, {"Copy GitHub URLs", "copyURL"}, line, remove},
+	} {
+		m := application.NewContextMenu(name)
+		for _, it := range items {
+			if it.label == "" {
+				m.AddSeparator()
+				continue
+			}
+			m.Add(it.label).OnClick(sh.command(it.command))
+		}
+		m.Update()
+	}
 }
 
 var pauseChoices = []struct {

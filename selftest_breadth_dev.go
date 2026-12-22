@@ -30,6 +30,7 @@ func (t *selfTest) breadth() bool {
 		{"add two repos by address, with one that doesn't exist said", t.breadthAdd},
 		{"drop a link on the window, and add it", t.breadthDrop},
 		{"add a GitHub token, see whose it is, and remove it", t.breadthToken},
+		{"select several repos, act on them together, and undo", t.breadthSelect},
 	})
 	if ok {
 		t.note("breadthDone")
@@ -118,6 +119,62 @@ func (t *selfTest) breadthDrop(ctx context.Context) error {
 		return err
 	}
 	return t.until("it's Safe with full history", func() bool { return len(t.found(ctx, "from:added is:safe")) == 3 })
+}
+
+// breadthSelect selects with ⇧, ⌘ and Select All, then removes three repos
+// at once and brings them back.
+func (t *selfTest) breadthSelect(ctx context.Context) error {
+	for _, m := range []string{menuRepo, menuWaiting, menuNew, menuRepos} {
+		if _, ok := t.app.ContextMenu.Get(m); !ok {
+			return fmt.Errorf("there's no %q context menu", m)
+		}
+	}
+	names := t.found(ctx, "owner:samsown")
+	if len(names) != breadthOwn {
+		return fmt.Errorf("found %d of Sam's repos, want %d", len(names), breadthOwn)
+	}
+	if err := t.page(`
+	  const chosen = () => document.querySelectorAll("[role=option][aria-selected=true]").length;
+	  const rows = () => [...document.querySelectorAll("[role=option]")];
+	  const mac = /Mac/.test(navigator.platform);
+	  const click = (i, more = {}) => rows()[i].dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ...more }));
+	  (await button("All repos", /^All repos/)).click();
+	  type(document.querySelector('input[aria-label="Find in vault"]'), "owner:samsown");
+	  await until("Sam's six repos", () => rows().length === 6 && rows().every((r) => /samsown/.test(r.getAttribute("aria-label"))));
+	  click(1);
+	  await until("one selected", () => chosen() === 1);
+	  click(3, { shiftKey: true });
+	  await until("the range of three", () => chosen() === 3 && /3 repos selected/.test(document.querySelector("aside").innerText));
+	  if (getComputedStyle(rows()[2]).getPropertyValue("--custom-contextmenu").trim() !== "repos") throw new Error("the wrong context menu on a selection");
+	  if (getComputedStyle(rows()[0]).getPropertyValue("--custom-contextmenu").trim() !== "repo") throw new Error("the wrong context menu on a repo");
+	  click(2, mac ? { metaKey: true } : { ctrlKey: true });
+	  await until("two after taking one out", () => chosen() === 2);
+	  list().focus();
+	  press("a");
+	  await until("all six", () => /6 repos selected/.test(document.querySelector("aside").innerText));
+	  document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+	  await until("one again", () => chosen() === 1);
+	  click(0);
+	  click(2, { shiftKey: true });
+	  await until("three to remove", () => /3 repos selected/.test(document.querySelector("aside").innerText));
+	  press("Backspace");
+	  await says("what was removed", /Removed 3 repos\./);
+	  await until("three rows left", () => rows().length === 3);
+	`); err != nil {
+		return err
+	}
+	if n := len(t.found(ctx, "owner:samsown")); n != breadthOwn-3 {
+		return fmt.Errorf("%d of Sam's repos are left, want %d", n, breadthOwn-3)
+	}
+	if err := t.page(`
+	  (await button("Undo", /^Undo$/)).click();
+	  await until("they're back and selected", () => document.querySelectorAll("[role=option]").length === 6 && /3 repos selected/.test(document.querySelector("aside").innerText));
+	  type(document.querySelector('input[aria-label="Find in vault"]'), "");
+	  await until("one selected with a new Find", () => !/repos selected/.test(document.querySelector("aside").innerText));
+	`); err != nil {
+		return err
+	}
+	return t.until("they're Safe again", func() bool { return len(t.found(ctx, "owner:samsown is:safe")) == breadthOwn })
 }
 
 // breadthToken pastes the token the fake GitHub accepts. A development build

@@ -62,6 +62,7 @@ type Opener interface {
 	Openers() []platform.Opener
 	Open(id, dir string) error
 	Reveal(path string) error
+	Terminal(dir string) error
 }
 
 // Config wires a Service.

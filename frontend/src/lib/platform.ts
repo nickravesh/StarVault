@@ -17,6 +17,11 @@ export function hasMod(e: KeyboardEvent): boolean {
   return isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
 }
 
+/** isAdding says whether a click adds to a selection: ⌘-click or Ctrl-click. */
+export function isAdding(e: MouseEvent): boolean {
+  return isMac ? e.metaKey : e.ctrlKey;
+}
+
 /** Shortcut labels for buttons and tooltips. */
 export const keys = {
   mod: isMac ? "⌘" : "Ctrl+",

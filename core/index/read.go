@@ -113,56 +113,23 @@ func (db *DB) ListRepos(ctx context.Context, req ListRequest, now time.Time) (Pa
 	if req.Offset < 0 {
 		req.Offset = 0
 	}
-	q, notes := query.Parse(req.Query)
-	a := &args{}
-	cutoff := a.add(cantUpdateCutoff(now))
-	status := strings.Replace(statusSQL, "?", cutoff, 1)
-	where, err := compileFilter(q, a, status)
-	if err != nil {
-		return Page{}, err
-	}
-	var order string
-	switch req.Sort {
-	case SortName:
-		order = `lower(r.full_name), r.id`
-	case SortUpdated:
-		order = `r.last_updated_at DESC NULLS LAST, lower(r.full_name), r.id`
-	case SortSize:
-		order = sizeExpr + ` DESC, r.id`
-	case SortStatus:
-		order = fmt.Sprintf(statusRankSQL, status) + `, lower(r.full_name), r.id`
-	default:
-		order = arrivedSQL + ` DESC NULLS LAST, r.id DESC`
-	}
-
 	tx, err := db.r.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return Page{}, err
 	}
 	defer tx.Rollback()
-	if notes == nil {
-		notes = []string{} // the window reads a list, never null
-	}
-	page := Page{Offset: req.Offset, Notes: notes, Rows: []RepoRow{}}
-	if err := tx.QueryRowContext(ctx, `SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'revision'`).Scan(&page.Revision); err != nil {
-		return Page{}, err
-	}
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM repos r WHERE `+where, a.list...).Scan(&page.Total); err != nil {
-		return Page{}, err
-	}
-	// Page on ids first, then select the columns for the page's rows only.
-	// SQLite computes every selected column for each row an OFFSET skips,
-	// and several are subqueries, so a deep page would pay for all of them.
-	limit, offset := a.add(req.Limit), a.add(req.Offset)
-	ids, err := pageIDs(ctx, tx, `SELECT r.id FROM repos r WHERE `+where+` ORDER BY `+order+` LIMIT `+limit+` OFFSET `+offset, a.list)
+	l, err := db.orderedIDs(ctx, tx, req.Query, req.Sort, now)
 	if err != nil {
 		return Page{}, err
 	}
+	page := Page{Revision: l.key.revision, Total: len(l.ids), Offset: req.Offset, Notes: l.notes, Rows: []RepoRow{}}
+	start := min(req.Offset, len(l.ids))
+	ids := l.ids[start:min(start+req.Limit, len(l.ids))]
 	if len(ids) == 0 {
 		return page, nil
 	}
 	b := &args{}
-	status = strings.Replace(statusSQL, "?", b.add(cantUpdateCutoff(now)), 1)
+	status := strings.Replace(statusSQL, "?", b.add(cantUpdateCutoff(now)), 1)
 	rows, err := tx.QueryContext(ctx, `
 		SELECT r.id, r.full_name, r.description, r.language, `+status+`, r.history, r.hold,
 			`+sizeExpr+`, r.disk_bytes = 0, r.last_updated_at, `+starredSQL+`, r.upstream_pushed_at,

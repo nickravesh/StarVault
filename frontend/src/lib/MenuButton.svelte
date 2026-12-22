@@ -24,7 +24,8 @@
 
   const entries = () => [...(menu?.querySelectorAll<HTMLElement>("[role^=menuitem]") ?? [])];
 
-  async function show(last = false) {
+  /** show opens the menu, on its first or last item. */
+  export async function show(last = false) {
     open = true;
     await tick();
     entries().at(last ? -1 : 0)?.focus();

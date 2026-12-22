@@ -4,31 +4,52 @@
   // the scrollbar jump anywhere; a new revision re-fetches what's visible.
   import { SvelteMap } from "svelte/reactivity";
   import { VS } from "./api";
-  import { STATUS } from "./status";
-  import { bytes, exact, relTime, splitName } from "./format";
+  import MenuButton from "./MenuButton.svelte";
+  import { COLUMNS } from "./columns";
+  import { STATUS, sourceNames } from "./status";
+  import { bytes, date, exact, relTime, splitName } from "./format";
+  import { isAdding } from "./platform";
   import { clock } from "./clock.svelte";
   import { History, Hold, Status } from "$bindings/starvault/core/domain/models";
   import { Sort, type RepoRow } from "$bindings/starvault/core/index/models";
   import type { Progress } from "$bindings/starvault/core/vault/models";
 
+  /** How a row joins the selection: alone, added or taken out (⌘-click), or
+   * with everything from the last one to it (⇧-click). */
+  export type Pick = "one" | "toggle" | "range";
+
   type Props = {
     query: string;
     sort: Sort;
     revision: number;
+    /** the row the keyboard moves from */
     selectedId: number | null;
+    /** every selected repo */
+    chosen: ReadonlySet<number>;
+    /** the optional columns shown */
+    columns: string[];
     progress: SvelteMap<number, Progress>;
-    onselect: (id: number) => void;
+    onselect: (id: number, how: Pick) => void;
+    oncolumns: (ids: string[]) => void;
     onopen: () => void;
     onsort: (s: Sort) => void;
     /** onpage reports each block as it loads: the total and notes (the same
      * for every block of a query) and the index revision the rows reflect. */
     onpage: (total: number, notes: string[], revision: number) => void;
   };
-  let { query, sort, revision, selectedId, progress, onselect, onopen, onsort, onpage }: Props = $props();
+  let { query, sort, revision, selectedId, chosen, columns, progress, onselect, oncolumns, onopen, onsort, onpage }: Props = $props();
 
   const ROW = 28;
+  const NAME_WIDTH = 140; // at least, as in columns.ts
   const BLOCK = 100;
   const OVERSCAN = 8;
+
+  let shown = $derived(COLUMNS.filter((c) => !c.optional || columns.includes(c.id)));
+  let extra = $derived(shown.filter((c) => c.optional));
+  let grid = $derived(shown.map((c) => c.width).join(" "));
+  // Below this the list scrolls sideways rather than hiding names.
+  let minWidth = $derived(shown.reduce((w, c) => w + (parseInt(c.width) || NAME_WIDTH), 0));
+  let columnMenu = $state<MenuButton | null>(null);
 
   let viewport = $state<HTMLDivElement | null>(null);
   let scrollTop = $state(0);
@@ -130,33 +151,50 @@
     else if (top + ROW > viewport.scrollTop + viewport.clientHeight) viewport.scrollTop = top + ROW - viewport.clientHeight;
   }
 
-  /** moveTo selects the row at index i, loading it if needed. */
-  export async function moveTo(i: number) {
+  /** ids returns everything the list shows, in order. It's kept until the
+   * list changes, so holding ⇧↓ asks once. */
+  export function ids(): Promise<number[]> {
+    const key = `${revision}\n${sort}\n${query}`;
+    if (allIds?.key !== key) {
+      const got = VS.ListIDs(query, sort).then((l) => l ?? []);
+      allIds = { key, got };
+      got.catch(() => (allIds = null));
+    }
+    return allIds!.got;
+  }
+  let allIds: { key: string; got: Promise<number[]> } | null = null;
+
+  /** moveTo selects the row at index i, loading it if needed, or with
+   * extend, everything up to it. */
+  export async function moveTo(i: number, extend = false) {
     if (total === 0) return;
     const idx = Math.max(0, Math.min(total - 1, i));
     const b = Math.floor(idx / BLOCK);
     if (!blocks.has(b)) await load(b, generation);
     const row = rowAt(idx);
     if (row) {
-      onselect(row.id);
+      onselect(row.id, extend ? "range" : "one");
       scrollToIndex(idx);
     }
   }
 
   /** move moves the selection by delta rows (arrow keys, page keys). */
-  export function move(delta: number) {
+  export function move(delta: number, extend = false) {
     const cur = indexOf(selectedId);
-    return moveTo(cur < 0 ? Math.ceil(scrollTop / ROW) : cur + delta);
+    return moveTo(cur < 0 ? Math.ceil(scrollTop / ROW) : cur + delta, extend);
   }
 
-  /** neighbour is the loaded row after id, or before it if id is last, to
-   * keep a selection when id leaves the list (Remove). */
-  export function neighbour(id: number): number | null {
-    const i = indexOf(id);
-    if (i < 0) return null;
-    for (const j of [i + 1, i - 1]) {
-      const r = j >= 0 && j < total ? rowAt(j) : undefined;
-      if (r && r.id !== id) return r.id;
+  /** neighbour is the nearest loaded row after id that isn't leaving the
+   * list, or else before it, to keep a selection after Remove. */
+  export function neighbour(id: number, leaving: ReadonlySet<number>): number | null {
+    const at = indexOf(id);
+    if (at < 0) return null;
+    for (const step of [1, -1]) {
+      for (let j = at + step; j >= 0 && j < total; j += step) {
+        const r = rowAt(j);
+        if (!r) break; // not loaded
+        if (!leaving.has(r.id)) return r.id;
+      }
     }
     return null;
   }
@@ -192,27 +230,62 @@
     return (r.sizeIsEstimate ? "≈ " : "") + bytes(r.sizeBytes);
   }
 
-  const columns: { label: string; sort: Sort }[] = [
-    { label: "Name", sort: Sort.SortName },
-    { label: "Status", sort: Sort.SortStatus },
-    { label: "Updated", sort: Sort.SortUpdated },
-    { label: "Size", sort: Sort.SortSize },
-  ];
+  // contextMenu names the native menu for a row (contextMenus in menu.go).
+  function contextMenu(r: RepoRow): string {
+    if (chosen.size > 1 && chosen.has(r.id)) return "repos";
+    if (r.updatedAt) return "repo";
+    return r.status === Status.StatusNeedsOK && r.hold !== Hold.HoldDisk ? "repo-waiting" : "repo-new";
+  }
+
+  function sortTitle(label: string, s: Sort): string {
+    if (s === Sort.SortStarred) return "Newest stars first";
+    return sort === s ? "Back to newest stars first" : `Sort by ${label.toLowerCase()}`;
+  }
 </script>
 
-<div class="flex h-full min-h-0 flex-col">
-  <div class="cols text-muted-foreground border-b text-[11px]">
-    {#each columns as c (c.sort)}
-      <button
-        type="button"
-        class="hover:text-foreground truncate px-3 py-1.5 text-left font-medium {sort === c.sort ? 'text-foreground' : ''}"
-        aria-pressed={sort === c.sort}
-        title={sort === c.sort ? "Back to newest stars first" : `Sort by ${c.label.toLowerCase()}`}
-        onclick={() => onsort(sort === c.sort ? Sort.SortStarred : c.sort)}
-      >
-        {c.label}{sort === c.sort ? " ↓" : ""}
-      </button>
-    {/each}
+<div class="relative h-full">
+<!-- Outside the part that scrolls sideways, which would cut the menu off. -->
+<div class="text-muted-foreground bg-background absolute top-0 right-0 z-10 text-[11px]">
+  <MenuButton
+    bind:this={columnMenu}
+    label="Columns"
+    class="hover:text-foreground px-2 py-1.5"
+    items={COLUMNS.filter((c) => c.optional).map((c) => ({
+      label: c.label,
+      checked: columns.includes(c.id),
+      run: () => oncolumns(columns.includes(c.id) ? columns.filter((x) => x !== c.id) : [...columns, c.id]),
+    }))}>⋯</MenuButton
+  >
+</div>
+<div class="h-full overflow-x-auto overflow-y-hidden">
+<div class="flex h-full min-h-0 flex-col" style="min-width: {minWidth}px; --grid: {grid}">
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div
+    class="text-muted-foreground relative border-b text-[11px]"
+    oncontextmenu={(e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      columnMenu?.show();
+    }}
+  >
+    <div class="cols">
+      {#each shown as c (c.id)}
+        {#if c.sort}
+          {@const s = c.sort}
+          <button
+            type="button"
+            class="hover:text-foreground truncate px-3 py-1.5 text-left font-medium {sort === s ? 'text-foreground' : ''}"
+            aria-pressed={sort === s}
+            title={sortTitle(c.label, s)}
+            onclick={() => onsort(sort === s ? Sort.SortStarred : s)}
+          >
+            {c.label}{sort === s ? " ↓" : ""}
+          </button>
+        {:else}
+          <span class="truncate px-3 py-1.5 font-medium">{c.label}</span>
+        {/if}
+      {/each}
+    </div>
   </div>
   <div
     bind:this={viewport}
@@ -224,21 +297,41 @@
       // must not scroll the list.
       if (e.key === " ") e.preventDefault();
     }}
+    onmousedown={(e) => {
+      if (e.shiftKey) e.preventDefault(); // ⇧-click selects rows, not text
+    }}
     onclick={(e) => {
       const id = rowId(e);
-      if (id !== null) onselect(id);
+      if (id === null) return;
+      viewport?.focus();
+      onselect(id, e.shiftKey ? "range" : isAdding(e) ? "toggle" : "one");
     }}
     ondblclick={(e) => {
       const id = rowId(e);
-      if (id !== null) {
-        onselect(id);
+      if (id !== null && !e.shiftKey && !isAdding(e)) {
+        onselect(id, "one");
         onopen();
+      }
+    }}
+    oncontextmenu={(e) => {
+      const id = rowId(e);
+      // A right-click acts on the selection it's on, or on its own row.
+      if (id !== null && !chosen.has(id)) onselect(id, "one");
+      if (id === null && e.target === viewport && selectedId !== null) {
+        // The keyboard's menu key: open it at the selected row.
+        const row = document.getElementById(`repo-${selectedId}`);
+        if (!row) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const at = row.getBoundingClientRect();
+        row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: at.left + 24, clientY: at.bottom }));
       }
     }}
     class="relative min-h-0 flex-1 overflow-y-auto outline-none"
     role="listbox"
     tabindex="0"
     aria-label="Repos"
+    aria-multiselectable="true"
     aria-activedescendant={selectedId !== null && indexOf(selectedId) >= 0 ? `repo-${selectedId}` : undefined}
   >
     <div style="height: {total * ROW}px" class="relative">
@@ -252,10 +345,10 @@
             id="repo-{r.id}"
             role="option"
             data-id={r.id}
-            aria-selected={r.id === selectedId}
+            aria-selected={chosen.has(r.id)}
             aria-label="{r.fullName}, {st?.word ?? r.status}{r.updatedAt ? `, updated ${relTime(r.updatedAt, clock.now)}` : ''}"
-            class="cols row absolute right-0 left-0 border-b {r.id === selectedId ? 'bg-selection' : ''}"
-            style="top: {i * ROW}px; height: {ROW}px"
+            class="cols row absolute right-0 left-0 border-b {chosen.has(r.id) ? 'bg-selection' : ''}"
+            style="top: {i * ROW}px; height: {ROW}px; --custom-contextmenu: {contextMenu(r)}"
           >
             <div class="relative min-w-0 truncate px-3">
               <span class="text-muted-foreground">{n.owner}/</span>{n.name}
@@ -280,6 +373,16 @@
               {st?.word ?? r.status}
             </div>
             <div class="truncate px-3" title={exact(r.updatedAt)}>{relTime(r.updatedAt, clock.now)}</div>
+            {#each extra as c (c.id)}
+              {#if c.id === "language"}
+                <div class="truncate px-3">{r.language}</div>
+              {:else if c.id === "starred"}
+                <div class="truncate px-3" title={exact(r.starredAt)}>{r.starredAt ? date(r.starredAt, clock.now) : ""}</div>
+              {:else if c.id === "from"}
+                {@const from = sourceNames(r.sources ?? [])}
+                <div class="truncate px-3" title={from}>{from}</div>
+              {/if}
+            {/each}
             <div class="truncate px-3 text-right">{sizeText(r)}</div>
           </div>
         {:else}
@@ -291,11 +394,13 @@
     </div>
   </div>
 </div>
+</div>
+</div>
 
 <style>
   .cols {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 150px 120px 90px;
+    grid-template-columns: var(--grid);
     align-items: center;
   }
   .row {

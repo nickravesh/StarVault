@@ -61,6 +61,7 @@ func newShell(app *application.App, win *application.WebviewWindow, vs *VaultSer
 	sh := &shell{app: app, win: win, vs: vs, autostart: auto, hasTray: trayHostAvailable()}
 	vs.shell = sh
 	app.Menu.Set(sh.appMenu())
+	sh.contextMenus()
 	if sh.hasTray {
 		sh.buildTray()
 	} else {

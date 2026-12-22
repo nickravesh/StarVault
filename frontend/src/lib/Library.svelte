@@ -1,14 +1,16 @@
 <script lang="ts">
   // The library (spec §2): Find, sidebar, list, detail pane, summary line,
   // and Activity in place of the list and detail pane (⌘Y).
-  import { onMount, tick } from "svelte";
-  import { Events } from "@wailsio/runtime";
+  import { onMount, tick, untrack } from "svelte";
+  import { Clipboard, Events } from "@wailsio/runtime";
   import { SvelteMap } from "svelte/reactivity";
   import { Input } from "$lib/components/ui/input";
   import { Button } from "$lib/components/ui/button";
   import SearchIcon from "@lucide/svelte/icons/search";
-  import RepoList from "./RepoList.svelte";
+  import RepoList, { type Pick } from "./RepoList.svelte";
   import RepoDetail from "./RepoDetail.svelte";
+  import BulkDetail from "./BulkDetail.svelte";
+  import { loadColumns, saveColumns } from "./columns";
   import ActivityView from "./Activity.svelte";
   import RemovedView from "./Removed.svelte";
   import Confirm from "./Confirm.svelte";
@@ -27,10 +29,10 @@
   import { PauseChoice } from "$bindings/starvault/core/vault/models";
   import { bytes, count, plural } from "./format";
   import { hasMod, keys } from "./platform";
-  import { SourceKind, Status } from "$bindings/starvault/core/domain/models";
+  import { History, SourceKind, Status } from "$bindings/starvault/core/domain/models";
   import type { Problem } from "$bindings/starvault/core/domain/models";
   import { Sort, type Source } from "$bindings/starvault/core/index/models";
-  import type { AddResult, Progress, RepoView, Summary, VaultInfo } from "$bindings/starvault/core/vault/models";
+  import type { AddResult, Progress, RepoView, Selection, Summary, VaultInfo } from "$bindings/starvault/core/vault/models";
   import type { Opener } from "$bindings/starvault/core/platform/models";
 
   type Props = { vault: VaultInfo; firstRun: boolean; onreopen: (v: VaultInfo) => void };
@@ -45,6 +47,14 @@
   let notes = $state<string[]>([]);
   let selectedId = $state<number | null>(null);
   let selected = $state<RepoView | null>(null);
+  // Every selected repo. selectedId is the one the keyboard moves from, and
+  // anchor the one a ⇧-click's range starts at.
+  let chosen = $state.raw<ReadonlySet<number>>(new Set());
+  let anchor: number | null = null;
+  let many = $derived(chosen.size > 1);
+  let selection = $state<Selection | null>(null);
+  let busy = $state("");
+  let columns = $state(loadColumns());
   let actionProblem = $state<Problem | null>(null);
   let openers = $state<Opener[]>([]);
   let hintFor = $state<number | null>(null);
@@ -95,6 +105,7 @@
     const offChange = onChange((c) => {
       refresh();
       if (selectedId !== null && (c.repoIds.length === 0 || c.repoIds.includes(selectedId))) loadSelected();
+      if (many && (c.repoIds.length === 0 || c.repoIds.some((id) => chosen.has(id)))) loadSelection();
     });
     const offProgress = onProgress((p) => progress.set(p.repoId, p));
     const offCommand = Events.On(ShellCommand, (e) => command(e.data));
@@ -147,10 +158,98 @@
   }
 
   function select(id: number) {
-    if (id === selectedId) return;
-    selectedId = id;
+    choose(new Set([id]), id);
+    anchor = id;
+  }
+
+  // choose selects repos; lead is the one the keyboard moves from.
+  function choose(ids: ReadonlySet<number>, lead: number | null) {
+    if (lead === selectedId && ids.size === chosen.size && [...ids].every((id) => chosen.has(id))) return;
+    chosen = ids;
     actionProblem = null;
-    loadSelected();
+    if (lead !== selectedId) {
+      selectedId = lead;
+      if (lead === null) selected = null;
+      else loadSelected();
+    }
+    if (ids.size > 1) loadSelection();
+    else selection = null;
+  }
+
+  function deselect() {
+    choose(new Set(), null);
+    anchor = null;
+  }
+
+  // pick selects from the list: one row, one more or less, or a range.
+  async function pick(id: number, how: Pick) {
+    if (how === "one" || chosen.size === 0) return select(id);
+    if (how === "toggle") {
+      const next = new Set(chosen);
+      if (!next.delete(id)) next.add(id);
+      anchor = id;
+      choose(next, next.has(id) ? id : ([...next].at(-1) ?? null));
+      return;
+    }
+    try {
+      const all = (await list?.ids()) ?? [];
+      const to = all.indexOf(id);
+      const from = anchor === null ? -1 : all.indexOf(anchor);
+      if (to < 0 || from < 0) return select(id);
+      choose(new Set(all.slice(Math.min(from, to), Math.max(from, to) + 1)), id);
+    } catch (e) {
+      actionProblem = asProblem(e);
+    }
+  }
+
+  async function selectAll() {
+    try {
+      const all = (await list?.ids()) ?? [];
+      if (all.length === 0) return;
+      const lead = selectedId !== null && all.includes(selectedId) ? selectedId : all[0];
+      anchor = all[0];
+      choose(new Set(all), lead);
+    } catch (e) {
+      actionProblem = asProblem(e);
+    }
+  }
+
+  // Several selected repos are never left selected out of sight: a new Find
+  // or filter keeps only the one the keyboard is on.
+  $effect(() => {
+    void query;
+    untrack(() => {
+      if (many && selectedId !== null) select(selectedId);
+    });
+  });
+
+  // loadSelection sums up the selected repos, one request at a time.
+  let summing = false;
+  let sumAgain = false;
+  async function loadSelection() {
+    if (summing) {
+      sumAgain = true;
+      return;
+    }
+    summing = true;
+    do {
+      sumAgain = false;
+      const ids = chosen;
+      try {
+        const s = await VS.Selection([...ids]);
+        if (ids !== chosen) continue;
+        if (s.missing.length === 0) {
+          selection = s;
+          continue;
+        }
+        // Some left the library: they're no longer selected.
+        const left = new Set([...ids].filter((id) => !s.missing.includes(id)));
+        choose(left, selectedId !== null && left.has(selectedId) ? selectedId : ([...left][0] ?? null));
+      } catch {
+        // The next change event tries again.
+      }
+    } while (sumAgain);
+    summing = false;
   }
 
   async function loadSelected() {
@@ -177,7 +276,7 @@
   // after the first-run hint selects it), so wait for them, not drop it.
   async function open() {
     const id = selectedId;
-    if (id === null) return;
+    if (id === null || many) return;
     if (selected?.id !== id) await loadSelected();
     if (openers.length === 0) openers = await VS.Openers().catch(() => []);
     const opener = openers[0];
@@ -186,16 +285,38 @@
     act(() => VS.Open(id, opener.id));
   }
 
-  function reveal() {
-    if (!selected || !selected.path) return;
-    const id = selected.id;
-    act(() => VS.Reveal(id));
+  // one runs a command that's for a single repo.
+  function one(fn: (id: number) => Promise<void>) {
+    const id = selectedId;
+    if (id !== null && !many) act(() => fn(id));
   }
 
-  function github() {
-    if (!selected) return;
-    const id = selected.id;
-    act(() => VS.OpenOnGitHub(id));
+  // bulk runs a command on several repos and says so while it runs.
+  async function bulk(doing: string, fn: () => Promise<void>) {
+    busy = doing;
+    await act(fn);
+    busy = "";
+  }
+
+  // copy puts the selected repos' folders or GitHub addresses on the
+  // clipboard, one a line.
+  function copy(what: "paths" | "urls") {
+    if (chosen.size === 0) return;
+    act(async () => {
+      const lines = (await VS.Links([...chosen]))[what];
+      if (lines.length === 0) {
+        say(chosen.size === 1 ? "That repo isn't downloaded yet, so it has no folder." : "None of those repos are downloaded yet.");
+        return;
+      }
+      const text = lines.join("\n");
+      try {
+        await Clipboard.SetText(text);
+      } catch {
+        await navigator.clipboard?.writeText(text);
+      }
+      const names = what === "paths" ? ["path", "paths"] : ["GitHub URL", "GitHub URLs"];
+      say(lines.length === 1 ? `Copied ${lines[0]}.` : `Copied ${plural(lines.length, names[0], names[1])}.`);
+    });
   }
 
   // remove moves repos to Removed. A repo that may be the only copy asks
@@ -203,7 +324,8 @@
   async function remove(ids: number[], confirmed = false) {
     actionProblem = null;
     // The selection moves to the next repo, as in a file manager.
-    const next = selectedId !== null && ids.includes(selectedId) ? (list?.neighbour(selectedId) ?? null) : null;
+    const next = selectedId !== null && ids.includes(selectedId) ? (list?.neighbour(selectedId, new Set(ids)) ?? null) : null;
+    if (ids.length > 1) busy = `Removing ${count(ids.length)} repos…`;
     try {
       const res = await VS.Remove(ids, confirmed);
       if (res.removed.length === 0) {
@@ -212,15 +334,13 @@
       }
       if (selectedId !== null && res.removed.includes(selectedId)) {
         if (next !== null && !res.removed.includes(next)) select(next);
-        else {
-          selectedId = null;
-          selected = null;
-        }
+        else deselect();
       }
       const text = res.removed.length === 1 ? `Removed ${res.names[0]}.` : `Removed ${plural(res.removed.length, "repo", "repos")}.`;
       say(text, async () => {
         await VS.Restore(res.removed);
-        select(res.removed[0]);
+        choose(new Set(res.removed), res.removed[0]);
+        anchor = res.removed[0];
       });
       if (res.problem) actionProblem = res.problem;
       tick().then(() => list?.focus());
@@ -231,6 +351,8 @@
       } else {
         actionProblem = p;
       }
+    } finally {
+      busy = "";
     }
   }
 
@@ -281,10 +403,7 @@
       const res = await VS.RemoveSource(src.id, keep, confirmed);
       if (filter === `from:@${src.login}`) setFilter("");
       const n = res.removed.length;
-      if (selectedId !== null && res.removed.includes(selectedId)) {
-        selectedId = null;
-        selected = null;
-      }
+      if (selectedId !== null && res.removed.includes(selectedId)) deselect();
       say(`Stopped following @${src.login}${n > 0 ? ` and removed ${plural(n, "repo", "repos")}` : ""}.`, async () => {
         if (n > 0) await VS.Restore(res.removed);
         await VS.AddSource(src.login);
@@ -315,9 +434,57 @@
     tick().then(() => list?.focus());
   }
 
+  const SELECTION = new Set([
+    "open",
+    "reveal",
+    "openTerminal",
+    "openOnGitHub",
+    "copyPath",
+    "copyURL",
+    "allowFull",
+    "allowCurrent",
+    "updateSelected",
+    "removeSelected",
+  ]);
+
   // command runs a menu command (shell:command) or its shortcut.
   function command(name: string) {
+    const el = document.activeElement as HTMLElement | null;
+    const typing = !!el?.closest("input, textarea, [contenteditable]");
+    const inDialog = settingsOpen || !!asking || !!adding;
+    // These are about the selected repos, so only with the list in sight.
+    if (SELECTION.has(name) && (inDialog || view !== "library")) return;
     switch (name) {
+      case "open":
+        open();
+        return;
+      case "reveal":
+        one(VS.Reveal);
+        return;
+      case "openTerminal":
+        one(VS.OpenTerminal);
+        return;
+      case "openOnGitHub":
+        one(VS.OpenOnGitHub);
+        return;
+      case "copyPath":
+        copy("paths");
+        return;
+      case "copyURL":
+        copy("urls");
+        return;
+      case "allowFull":
+      case "allowCurrent": {
+        const ids = [...chosen];
+        const h = name === "allowFull" ? History.HistoryFull : History.HistoryCurrent;
+        if (ids.length) act(() => VS.Allow(ids, h));
+        return;
+      }
+      case "selectAll":
+        // In a text field it's the text.
+        if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) el.select();
+        else if (!inDialog && view === "library") selectAll();
+        return;
       case "settings":
         settingsOpen = true;
         return;
@@ -326,19 +493,15 @@
         view = view === name ? "library" : name;
         if (view === "library") tick().then(() => list?.focus());
         return;
-      case "removeSelected": {
+      case "removeSelected":
         // Not while typing: there ⌘⌫ deletes text.
-        const el = document.activeElement as HTMLElement | null;
-        if (settingsOpen || asking || adding || view !== "library" || el?.closest("input, textarea, [contenteditable]")) return;
-        if (selectedId !== null) remove([selectedId]);
+        if (!typing && !busy && chosen.size > 0) remove([...chosen]);
+        return;
+      case "updateSelected": {
+        const ids = [...chosen];
+        if (ids.length) act(() => VS.UpdateNow(ids));
         return;
       }
-      case "updateSelected":
-        if (selectedId !== null) {
-          const id = selectedId;
-          act(() => VS.UpdateNow([id]));
-        }
-        return;
       case "updateAll":
         act(() => VS.UpdateNow([]));
         return;
@@ -442,10 +605,14 @@
       findInput?.select();
       return;
     }
-    if (hasMod(e) && e.altKey && e.code === "KeyR") {
-      e.preventDefault();
-      reveal();
-      return;
+    // AltGr types letters on some keyboards, and arrives as Ctrl and Alt.
+    if (hasMod(e) && e.altKey && !e.getModifierState("AltGraph")) {
+      const name = { KeyR: "reveal", KeyT: "openTerminal", KeyC: "copyPath" }[e.code];
+      if (name) {
+        e.preventDefault();
+        command(name);
+        return;
+      }
     }
     // Where there's a native menu (macOS) it takes these first; elsewhere
     // the window handles them.
@@ -463,10 +630,14 @@
                 ? "addProfile"
                 : "addRepos"
               : k === ","
-              ? "settings"
-              : e.key === "Backspace" && !inFind && !inOtherField
-                ? "removeSelected"
-                : "";
+                ? "settings"
+                : k === "c" && e.shiftKey
+                  ? "copyURL"
+                  : k === "a" && !inFind && !inOtherField
+                    ? "selectAll"
+                    : e.key === "Backspace" && !inFind && !inOtherField
+                      ? "removeSelected"
+                      : "";
       if (name) {
         e.preventDefault();
         command(name);
@@ -480,20 +651,21 @@
       case "ArrowDown":
       case "ArrowUp":
         if (onButton && !inFind) return;
+        if (inFind && e.shiftKey) return; // selects the text
         e.preventDefault();
-        list?.move(e.key === "ArrowDown" ? 1 : -1);
+        list?.move(e.key === "ArrowDown" ? 1 : -1, e.shiftKey);
         return;
       case "PageDown":
       case "PageUp":
         if (inFind) return;
         e.preventDefault();
-        list?.move((e.key === "PageDown" ? 1 : -1) * (list?.pageRows() ?? 10));
+        list?.move((e.key === "PageDown" ? 1 : -1) * (list?.pageRows() ?? 10), e.shiftKey);
         return;
       case "Home":
       case "End":
         if (inFind || onButton) return;
         e.preventDefault();
-        list?.moveTo(e.key === "Home" ? 0 : Number.MAX_SAFE_INTEGER);
+        list?.moveTo(e.key === "Home" ? 0 : Number.MAX_SAFE_INTEGER, e.shiftKey);
         return;
       case "Enter":
         if (onButton) return;
@@ -505,6 +677,8 @@
           e.preventDefault();
           if (find) find = "";
           else list?.focus();
+        } else if (many && selectedId !== null) {
+          select(selectedId);
         }
         return;
     }
@@ -644,8 +818,14 @@
         {sort}
         {revision}
         {selectedId}
+        {chosen}
+        {columns}
         {progress}
-        onselect={select}
+        onselect={pick}
+        oncolumns={(ids) => {
+          columns = ids;
+          saveColumns(ids);
+        }}
         onopen={open}
         onsort={(s) => (sort = s)}
         onpage={(t, n, rev) => {
@@ -665,7 +845,20 @@
     </section>
 
     <aside class="bg-pane min-h-0 overflow-y-auto border-l {view !== 'library' ? 'hidden' : ''}" aria-label="Details">
-      {#if selected}
+      {#if many && selection}
+        <BulkDetail
+          {selection}
+          {busy}
+          free={summary?.disk.free ?? 0}
+          readOnly={!!summary?.mode}
+          problem={actionProblem}
+          onupdate={() => command("updateSelected")}
+          onallow={(ids, h) => bulk("Starting the downloads…", () => VS.Allow(ids, h))}
+          oncontinue={(ids) => bulk("Resuming updates…", () => VS.Allow(ids, History.HistoryFull))}
+          onfullhistory={(ids) => bulk("Asking for their full history…", () => VS.GetFullHistory(ids))}
+          onremove={() => command("removeSelected")}
+        />
+      {:else if selected}
         <RepoDetail
           repo={selected}
           progress={progress.get(selected.id)}
@@ -674,8 +867,8 @@
           hint={hintFor === selected.id}
           problem={actionProblem}
           onopen={open}
-          onreveal={reveal}
-          ongithub={github}
+          onreveal={() => command("reveal")}
+          ongithub={() => command("openOnGitHub")}
           onupdate={() => command("updateSelected")}
           onswitch={() => {
             const id = selected!.id;

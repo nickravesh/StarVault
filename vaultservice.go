@@ -264,6 +264,30 @@ func (s *VaultService) ListRepos(ctx context.Context, req index.ListRequest) (in
 	return p, fail(prob)
 }
 
+// ListIDs returns the ids of everything a query finds, in the list's order,
+// for Select All and ranges.
+func (s *VaultService) ListIDs(ctx context.Context, query string, sort index.Sort) ([]int64, error) {
+	ids, prob := s.svc.ListIDs(ctx, query, sort)
+	return ids, fail(prob)
+}
+
+// Selection sums up several selected repos for the detail pane.
+func (s *VaultService) Selection(ctx context.Context, ids []int64) (vault.Selection, error) {
+	sel, prob := s.svc.Selection(ctx, ids)
+	return sel, fail(prob)
+}
+
+// Links returns repos' folders and GitHub addresses, to copy.
+func (s *VaultService) Links(ctx context.Context, ids []int64) (vault.Links, error) {
+	l, prob := s.svc.Links(ctx, ids)
+	return l, fail(prob)
+}
+
+// OpenTerminal opens a terminal in a kept repo's folder.
+func (s *VaultService) OpenTerminal(ctx context.Context, id int64) error {
+	return fail(s.svc.OpenTerminal(ctx, id))
+}
+
 // Repo returns one repo's details.
 func (s *VaultService) Repo(ctx context.Context, id int64) (vault.RepoView, error) {
 	r, prob := s.svc.Repo(ctx, id)
@@ -492,3 +516,4 @@ type systemOpener struct{}
 func (systemOpener) Openers() []platform.Opener { return platform.Openers() }
 func (systemOpener) Open(id, dir string) error  { return platform.Open(id, dir) }
 func (systemOpener) Reveal(path string) error   { return platform.Reveal(path) }
+func (systemOpener) Terminal(dir string) error  { return platform.OpenTerminal(dir) }
